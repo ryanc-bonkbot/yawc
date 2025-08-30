@@ -70,6 +70,9 @@ pub async fn main() -> yawc::Result<()> {
 
             // Stop after a few messages for demo
             if frame_count >= 5 {
+                // Demonstrate close functionality
+                println!("Closing connection gracefully...");
+                sender.close()?;
                 break;
             }
         }
@@ -84,7 +87,24 @@ pub async fn main() -> yawc::Result<()> {
     println!("✅ WebSocketSender API is ready for NATS integration!");
     println!("✅ Multiple cloned senders can be created from a single WebSocket");
     println!("✅ Each sender can send messages independently");
+    println!("✅ Senders can close the connection gracefully with .close()");
     println!("✅ This replaces the need for actix-ws::Session cloning");
+
+    // Demonstrate the close functionality
+    // (This would normally be used with a real WebSocket connection)
+
+    // Example of simple close
+    #[allow(unused)]
+    fn demonstrate_close_api(sender: yawc::WebSocketSender) -> yawc::Result<()> {
+        // Simple close with normal code
+        sender.close()?;
+
+        // Or close with specific code and reason
+        use yawc::close::CloseCode;
+        sender.close_with_code(Some((CloseCode::Away, "Server shutdown".to_string())))?;
+
+        Ok(())
+    }
 
     Ok(())
 }

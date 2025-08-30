@@ -1648,10 +1648,18 @@ impl Future for WebSocketBuilder {
 /// where you need to send messages from different tasks, background processes, or in response to
 /// external events.
 ///
+/// # Available Methods
+/// - [`send_text`](WebSocketSender::send_text) - Send text messages
+/// - [`send_binary`](WebSocketSender::send_binary) - Send binary data
+/// - [`send_frame`](WebSocketSender::send_frame) - Send raw WebSocket frames
+/// - [`close`](WebSocketSender::close) - Close the connection gracefully
+/// - [`close_with_code`](WebSocketSender::close_with_code) - Close with specific code and reason
+/// - [`is_closed`](WebSocketSender::is_closed) - Check connection status
+///
 /// # Example
 ///
 /// ```no_run
-/// use yawc::{WebSocket, frame::{FrameView, OpCode}};
+/// use yawc::{WebSocket, frame::{FrameView, OpCode}, close::CloseCode};
 /// use futures::{StreamExt, SinkExt};
 /// use tokio::task;
 ///
@@ -1661,6 +1669,8 @@ impl Future for WebSocketBuilder {
 ///     
 ///     // Clone the sender to use in a background task
 ///     let background_sender = sender.clone();
+///     let close_sender = sender.clone();
+///     
 ///     task::spawn(async move {
 ///         // Send periodic messages from a background task
 ///         loop {
@@ -1669,6 +1679,13 @@ impl Future for WebSocketBuilder {
 ///                 break; // Connection closed
 ///             }
 ///         }
+///     });
+///     
+///     // Graceful shutdown task
+///     task::spawn(async move {
+///         tokio::time::sleep(tokio::time::Duration::from_secs(300)).await;
+///         // Close connection after 5 minutes
+///         close_sender.close().ok();
 ///     });
 ///     
 ///     // Handle incoming messages in the main task
@@ -1763,12 +1780,23 @@ impl WebSocketSender {
     ///
     /// # Returns
     /// `Ok(())` if the close message was queued successfully, or `Err(WebSocketError)` if already closed.
-    pub fn close(&self, code: Option<(close::CloseCode, String)>) -> Result<()> {
+    pub fn close_with_code(&self, code: Option<(close::CloseCode, String)>) -> Result<()> {
         self.is_closed.store(true, Ordering::Relaxed);
 
         self.sender
             .send(SenderMessage::Close(code))
             .map_err(|_| WebSocketError::ConnectionClosed)
+    }
+
+    /// Close the WebSocket connection with a normal close code.
+    ///
+    /// This is a convenience method that closes the connection with `CloseCode::Normal`
+    /// and an empty reason string.
+    ///
+    /// # Returns
+    /// `Ok(())` if the close message was queued successfully, or `Err(WebSocketError)` if already closed.
+    pub fn close(&self) -> Result<()> {
+        self.close_with_code(None)
     }
 
     /// Check if the WebSocket connection is closed.
@@ -3768,6 +3796,52 @@ mod tests {
             });
 
             handle.await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn test_websocket_sender_close_functionality() {
+            use std::sync::{atomic::AtomicBool, Arc};
+            use tokio::sync::mpsc;
+
+            // Create a mock WebSocketSender to test close functionality
+            let (sender, mut receiver) = mpsc::unbounded_channel();
+            let is_closed = Arc::new(AtomicBool::new(false));
+
+            let websocket_sender = crate::WebSocketSender {
+                sender,
+                is_closed: is_closed.clone(),
+            };
+
+            // Test simple close
+            assert!(!websocket_sender.is_closed());
+            let result = websocket_sender.close();
+            assert!(result.is_ok());
+            assert!(websocket_sender.is_closed());
+
+            // Verify that a close message was sent (we don't check the exact content since SenderMessage is private)
+            assert!(receiver.try_recv().is_ok());
+
+            // Create another sender for testing close_with_code
+            let (sender2, mut receiver2) = mpsc::unbounded_channel();
+            let is_closed2 = Arc::new(AtomicBool::new(false));
+
+            let websocket_sender2 = crate::WebSocketSender {
+                sender: sender2,
+                is_closed: is_closed2.clone(),
+            };
+
+            // Test close with code
+            use crate::close::CloseCode;
+            let result = websocket_sender2
+                .close_with_code(Some((CloseCode::Away, "Test reason".to_string())));
+            assert!(result.is_ok());
+            assert!(websocket_sender2.is_closed());
+
+            // Verify that a close message was sent
+            assert!(receiver2.try_recv().is_ok());
+
+            // Test that sending after close fails
+            assert!(websocket_sender.send_text("test").is_err());
         }
     }
 }
