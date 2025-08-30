@@ -6,7 +6,7 @@ use yawc::{
 };
 
 #[cfg(feature = "logging")]
-use log::{debug, info, warn, error};
+use log::{debug, error, info, warn};
 
 async fn index() -> HttpResponse {
     let html = r#"
@@ -119,7 +119,7 @@ async fn index() -> HttpResponse {
 </body>
 </html>
     "#;
-    
+
     HttpResponse::Ok()
         .content_type("text/html; charset=utf-8")
         .body(html)
@@ -128,14 +128,17 @@ async fn index() -> HttpResponse {
 async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
     #[cfg(feature = "logging")]
     info!("WebSocket upgrade request received");
-    
+
     let options = Options::default().with_compression_level(CompressionLevel::best());
-    
+
     #[cfg(feature = "logging")]
-    debug!("WebSocket options configured with compression level: {:?}", CompressionLevel::best());
-    
+    debug!(
+        "WebSocket options configured with compression level: {:?}",
+        CompressionLevel::best()
+    );
+
     let (response, mut socket) = ws.upgrade(options).unwrap();
-    
+
     #[cfg(feature = "logging")]
     {
         info!("WebSocket handshake completed successfully");
@@ -146,21 +149,25 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
     actix_web::rt::spawn(async move {
         #[cfg(feature = "logging")]
         debug!("WebSocket connection handler task started");
-        
+
         let mut frame_count = 0u64;
-        
+
         while let Some(frame) = socket.next().await {
             frame_count += 1;
-            
+
             #[cfg(feature = "logging")]
-            debug!("Received frame #{}: opcode={:?}, payload_len={}", 
-                   frame_count, frame.opcode, frame.payload.len());
-            
+            debug!(
+                "Received frame #{}: opcode={:?}, payload_len={}",
+                frame_count,
+                frame.opcode,
+                frame.payload.len()
+            );
+
             match frame.opcode {
                 OpCode::Text => {
                     #[cfg(feature = "logging")]
                     debug!("Processing text frame, echoing back with compression");
-                    
+
                     let echo_frame = FrameView::text(frame.payload);
                     if let Err(e) = socket.send(echo_frame).await {
                         #[cfg(feature = "logging")]
@@ -171,7 +178,7 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
                 OpCode::Binary => {
                     #[cfg(feature = "logging")]
                     debug!("Processing binary frame, echoing back with compression");
-                    
+
                     let echo_frame = FrameView::binary(frame.payload);
                     if let Err(e) = socket.send(echo_frame).await {
                         #[cfg(feature = "logging")]
@@ -198,9 +205,12 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
                 }
             }
         }
-        
+
         #[cfg(feature = "logging")]
-        info!("WebSocket connection closed, processed {} frames total", frame_count);
+        info!(
+            "WebSocket connection closed, processed {} frames total",
+            frame_count
+        );
     });
 
     Ok(response)
@@ -213,14 +223,14 @@ async fn main() -> std::io::Result<()> {
         env_logger::init();
         info!("Starting WebSocket server with logging enabled");
     }
-    
+
     #[cfg(feature = "logging")]
     info!("Server binding to 127.0.0.1:3000");
-    
+
     HttpServer::new(|| {
         #[cfg(feature = "logging")]
         debug!("Creating new HttpServer instance");
-        
+
         App::new()
             .route("/", web::get().to(index))
             .route("/ws", web::get().to(ws_handler))
