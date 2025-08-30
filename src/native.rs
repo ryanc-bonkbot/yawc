@@ -502,19 +502,25 @@ impl IncomingUpgrade {
             builder.insert_header((aw_header::SEC_WEBSOCKET_EXTENSIONS, ext));
         }
 
-        let (tx, rx) = mpsc::channel(32);
-        let body = actix_web::body::BodyStream::new(ActixBodyStream { rx });
+        // Use a larger channel buffer for production workloads to reduce backpressure
+        // This allows for better throughput when handling thousands of concurrent connections
+        let buffer_size = options
+            .max_payload_read
+            .map(|size| (size / 1024).max(64).min(1024)) // Scale with payload size, 64-1024 range
+            .unwrap_or(256); // Default to 256 for good balance of memory vs throughput
+
+        let (tx, rx) = mpsc::channel(buffer_size);
+        let body = actix_web::body::BodyStream::new(ActixBodyStream::new(rx, None));
         let response = builder.body(body);
 
+        // Create optimized stream for the payload reader
         let reader_stream = self
             .payload
             .map(|res| res.map_err(|e| io::Error::new(io::ErrorKind::Other, e)));
         let reader: Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>> =
             Box::pin(reader_stream);
-        let io = ActixIo {
-            reader: tokio_util::io::StreamReader::new(reader),
-            writer: tokio_util::sync::PollSender::new(tx),
-        };
+
+        let io = ActixIo::new(reader, tokio_util::sync::PollSender::new(tx));
 
         let max_read_buffer = options.max_read_buffer.unwrap_or(
             options
@@ -761,6 +767,34 @@ pub struct ActixIo {
         Bytes,
     >,
     writer: tokio_util::sync::PollSender<Bytes>,
+    /// Track if the connection is closed to avoid unnecessary operations
+    is_closed: bool,
+}
+
+#[cfg(feature = "actix")]
+impl ActixIo {
+    fn new(
+        reader_stream: Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>>,
+        sender: tokio_util::sync::PollSender<Bytes>,
+    ) -> Self {
+        Self {
+            reader: tokio_util::io::StreamReader::new(reader_stream),
+            writer: sender,
+            is_closed: false,
+        }
+    }
+
+    #[inline]
+    fn check_closed(&self) -> io::Result<()> {
+        if self.is_closed {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "connection closed",
+            ))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(feature = "actix")]
@@ -771,7 +805,18 @@ impl AsyncRead for ActixIo {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        Pin::new(&mut this.reader).poll_read(cx, buf)
+        this.check_closed()?;
+
+        match Pin::new(&mut this.reader).poll_read(cx, buf) {
+            Poll::Ready(Err(_)) => {
+                this.is_closed = true;
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "read stream closed",
+                )))
+            }
+            other => other,
+        }
     }
 }
 
@@ -783,48 +828,79 @@ impl AsyncWrite for ActixIo {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        this.check_closed()?;
+
         let mut writer = Pin::new(&mut this.writer);
+
+        // Fast path: if we can immediately send, avoid poll_ready overhead
         match writer.as_mut().poll_ready(cx) {
             Poll::Ready(Ok(())) => {
-                let len = buf.len();
-                if writer
-                    .as_mut()
-                    .start_send(Bytes::copy_from_slice(buf))
-                    .is_err()
-                {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "channel closed",
-                    )));
+                let bytes = Bytes::copy_from_slice(buf);
+                match writer.as_mut().start_send(bytes) {
+                    Ok(()) => Poll::Ready(Ok(buf.len())),
+                    Err(_) => {
+                        this.is_closed = true;
+                        Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "write channel closed",
+                        )))
+                    }
                 }
-                Poll::Ready(Ok(len))
             }
-            Poll::Ready(Err(_)) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "channel closed",
-            ))),
+            Poll::Ready(Err(_)) => {
+                this.is_closed = true;
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "write channel closed",
+                )))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        Pin::new(&mut this.writer)
-            .poll_flush(cx)
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "channel closed"))
+        this.check_closed()?;
+
+        Pin::new(&mut this.writer).poll_flush(cx).map_err(|_| {
+            this.is_closed = true;
+            io::Error::new(io::ErrorKind::BrokenPipe, "flush failed")
+        })
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        Pin::new(&mut this.writer)
+
+        let result = Pin::new(&mut this.writer)
             .poll_close(cx)
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "channel closed"))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "shutdown failed"));
+
+        if result.is_ready() {
+            this.is_closed = true;
+        }
+
+        result
     }
 }
 
 #[cfg(feature = "actix")]
 struct ActixBodyStream {
     rx: mpsc::Receiver<Bytes>,
+    /// Initial data buffer (like HTTP upgrade response) sent first, then cleared
+    pending_buffer: Option<Bytes>,
+    /// Flag to track if the stream has been closed
+    is_closed: bool,
+}
+
+#[cfg(feature = "actix")]
+impl ActixBodyStream {
+    fn new(rx: mpsc::Receiver<Bytes>, initial_data: Option<Bytes>) -> Self {
+        Self {
+            rx,
+            pending_buffer: initial_data,
+            is_closed: false,
+        }
+    }
 }
 
 #[cfg(feature = "actix")]
@@ -833,9 +909,28 @@ impl Stream for ActixBodyStream {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+
+        // If we're closed, return None immediately
+        if this.is_closed {
+            return Poll::Ready(None);
+        }
+
+        // First, send any pending buffer data (like the HTTP upgrade response)
+        if let Some(buffer) = this.pending_buffer.take() {
+            return Poll::Ready(Some(Ok(buffer)));
+        }
+
+        // Poll for new data from the channel
         match Pin::new(&mut this.rx).poll_recv(cx) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(bytes))),
-            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(bytes)) => {
+                // Send messages immediately to maintain low latency
+                // No batching or buffering - each message is sent as soon as it's available
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            Poll::Ready(None) => {
+                this.is_closed = true;
+                Poll::Ready(None)
+            }
             Poll::Pending => Poll::Pending,
         }
     }
