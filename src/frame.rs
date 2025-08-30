@@ -176,7 +176,7 @@ impl From<OpCode> for u8 {
 /// A lightweight view of a WebSocket frame, containing just the opcode and payload.
 /// This struct provides a more efficient, immutable representation of frame data
 /// compared to the full `Frame` struct.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct FrameView {
     /// The operation code indicating the type of frame (Text, Binary, Close, etc.)
     pub opcode: OpCode,

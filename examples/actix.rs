@@ -12,11 +12,8 @@
 /// The WebSocket type implements Send, making it suitable for use in async tasks
 /// and compatible with actix-web's concurrency model.
 use actix_web::{web, App, Error, HttpResponse, HttpServer};
-use futures::{SinkExt, StreamExt};
-use yawc::{
-    frame::{FrameView, OpCode},
-    ActixIncomingUpgrade, CompressionLevel, Options,
-};
+use futures::StreamExt;
+use yawc::{frame::OpCode, ActixIncomingUpgrade, CompressionLevel, Options};
 
 #[cfg(feature = "logging")]
 use log::{debug, error, info, warn};
@@ -166,8 +163,46 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
         #[cfg(feature = "logging")]
         debug!("WebSocket connection handler task started");
 
-        let mut frame_count = 0u64;
+        // Create a cloneable sender for background tasks
+        let sender = socket.sender();
 
+        // Clone the sender for a background heartbeat task
+        let heartbeat_sender = sender.clone();
+        let heartbeat_task = actix_web::rt::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                if heartbeat_sender.send_text("heartbeat").is_err() {
+                    #[cfg(feature = "logging")]
+                    debug!("Heartbeat sender disconnected, stopping heartbeat task");
+                    break;
+                }
+                #[cfg(feature = "logging")]
+                debug!("Sent heartbeat message via cloned sender");
+            }
+        });
+
+        // Clone the sender for another background task (stats)
+        let stats_sender = sender.clone();
+        let mut frame_count = 0u64;
+        let stats_task = actix_web::rt::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
+            let mut total_frames = 0u64;
+            loop {
+                interval.tick().await;
+                total_frames += 100; // Simulate frame counting
+                let stats_msg = format!("Stats: {} frames processed", total_frames);
+                if stats_sender.send_text(stats_msg).is_err() {
+                    #[cfg(feature = "logging")]
+                    debug!("Stats sender disconnected, stopping stats task");
+                    break;
+                }
+                #[cfg(feature = "logging")]
+                debug!("Sent stats update via cloned sender");
+            }
+        });
+
+        // Main message handling loop
         while let Some(frame) = socket.next().await {
             frame_count += 1;
 
@@ -184,10 +219,12 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
                     #[cfg(feature = "logging")]
                     debug!("Processing text frame, echoing back with compression");
 
-                    let echo_frame = FrameView::text(frame.payload);
-                    if let Err(e) = socket.send(echo_frame).await {
+                    // Echo using the original sender (demonstrating both approaches work)
+                    if let Err(e) = sender
+                        .send_text(std::str::from_utf8(&frame.payload).unwrap_or("invalid utf8"))
+                    {
                         #[cfg(feature = "logging")]
-                        error!("Failed to send text frame: {:?}", e);
+                        error!("Failed to send text frame via sender: {:?}", e);
                         break;
                     }
                 }
@@ -195,10 +232,10 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
                     #[cfg(feature = "logging")]
                     debug!("Processing binary frame, echoing back with compression");
 
-                    let echo_frame = FrameView::binary(frame.payload);
-                    if let Err(e) = socket.send(echo_frame).await {
+                    // Echo using the original sender
+                    if let Err(e) = sender.send_binary(frame.payload.to_vec()) {
                         #[cfg(feature = "logging")]
-                        error!("Failed to send binary frame: {:?}", e);
+                        error!("Failed to send binary frame via sender: {:?}", e);
                         break;
                     }
                 }
@@ -227,6 +264,10 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
             "WebSocket connection closed, processed {} frames total",
             frame_count
         );
+
+        // Clean up background tasks
+        heartbeat_task.abort();
+        stats_task.abort();
     });
 
     Ok(response)

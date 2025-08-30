@@ -19,7 +19,10 @@ use std::{
     net::SocketAddr,
     pin::{pin, Pin},
     str::FromStr,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     task::{ready, Context, Poll},
 };
 
@@ -1638,6 +1641,147 @@ impl Future for WebSocketBuilder {
 /// [`WriteHalf`] components, as well as the underlying [`HttpStream`] for direct stream access.
 /// Read more about their behavior in their respective documentation.
 ///
+/// A cloneable handle for sending messages to a WebSocket connection.
+///
+/// `WebSocketSender` provides a thread-safe, cloneable interface for sending messages to a WebSocket
+/// connection from multiple parts of your application. This is particularly useful for scenarios
+/// where you need to send messages from different tasks, background processes, or in response to
+/// external events.
+///
+/// # Example
+///
+/// ```no_run
+/// use yawc::{WebSocket, frame::{FrameView, OpCode}};
+/// use futures::{StreamExt, SinkExt};
+/// use tokio::task;
+///
+/// async fn websocket_handler(mut ws: WebSocket) -> anyhow::Result<()> {
+///     // Create a cloneable sender handle
+///     let sender = ws.sender();
+///     
+///     // Clone the sender to use in a background task
+///     let background_sender = sender.clone();
+///     task::spawn(async move {
+///         // Send periodic messages from a background task
+///         loop {
+///             tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+///             if background_sender.send_text("heartbeat").is_err() {
+///                 break; // Connection closed
+///             }
+///         }
+///     });
+///     
+///     // Handle incoming messages in the main task
+///     while let Some(frame) = ws.next().await {
+///         match frame.opcode {
+///             OpCode::Text => {
+///                 let text = std::str::from_utf8(&frame.payload)?;
+///                 // Echo the message back
+///                 sender.send_text(text)?;
+///             }
+///             OpCode::Close => break,
+///             _ => {}
+///         }
+///     }
+///     
+///     Ok(())
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct WebSocketSender {
+    sender: tokio::sync::mpsc::UnboundedSender<SenderMessage>,
+    is_closed: Arc<AtomicBool>,
+}
+
+/// Internal message type for the WebSocketSender channel
+#[derive(Debug)]
+enum SenderMessage {
+    Frame(frame::FrameView),
+    Text(String),
+    Binary(Vec<u8>),
+    Close(Option<(close::CloseCode, String)>),
+}
+
+impl WebSocketSender {
+    /// Send a text message through the WebSocket connection.
+    ///
+    /// # Arguments
+    /// * `text` - The text message to send
+    ///
+    /// # Returns
+    /// `Ok(())` if the message was queued successfully, or `Err(WebSocketError)` if the connection is closed.
+    pub fn send_text(&self, text: impl Into<String>) -> Result<()> {
+        if self.is_closed.load(Ordering::Relaxed) {
+            return Err(WebSocketError::ConnectionClosed);
+        }
+
+        let text = text.into();
+        self.sender
+            .send(SenderMessage::Text(text))
+            .map_err(|_| WebSocketError::ConnectionClosed)
+    }
+
+    /// Send a binary message through the WebSocket connection.
+    ///
+    /// # Arguments
+    /// * `data` - The binary data to send
+    ///
+    /// # Returns
+    /// `Ok(())` if the message was queued successfully, or `Err(WebSocketError)` if the connection is closed.
+    pub fn send_binary(&self, data: impl Into<Vec<u8>>) -> Result<()> {
+        if self.is_closed.load(Ordering::Relaxed) {
+            return Err(WebSocketError::ConnectionClosed);
+        }
+
+        let data = data.into();
+        self.sender
+            .send(SenderMessage::Binary(data))
+            .map_err(|_| WebSocketError::ConnectionClosed)
+    }
+
+    /// Send a raw WebSocket frame through the connection.
+    ///
+    /// # Arguments
+    /// * `frame` - The frame to send
+    ///
+    /// # Returns
+    /// `Ok(())` if the frame was queued successfully, or `Err(WebSocketError)` if the connection is closed.
+    pub fn send_frame(&self, frame: frame::FrameView) -> Result<()> {
+        if self.is_closed.load(Ordering::Relaxed) {
+            return Err(WebSocketError::ConnectionClosed);
+        }
+
+        self.sender
+            .send(SenderMessage::Frame(frame))
+            .map_err(|_| WebSocketError::ConnectionClosed)
+    }
+
+    /// Close the WebSocket connection with an optional close code and reason.
+    ///
+    /// # Arguments
+    /// * `code` - Optional close code and reason string
+    ///
+    /// # Returns
+    /// `Ok(())` if the close message was queued successfully, or `Err(WebSocketError)` if already closed.
+    pub fn close(&self, code: Option<(close::CloseCode, String)>) -> Result<()> {
+        self.is_closed.store(true, Ordering::Relaxed);
+
+        self.sender
+            .send(SenderMessage::Close(code))
+            .map_err(|_| WebSocketError::ConnectionClosed)
+    }
+
+    /// Check if the WebSocket connection is closed.
+    pub fn is_closed(&self) -> bool {
+        self.is_closed.load(Ordering::Relaxed)
+    }
+}
+
+/// The WebSocket struct provides bidirectional communication over a WebSocket connection.
+///
+/// This struct represents an active WebSocket connection that can send and receive frames.
+/// It supports various WebSocket operations including text/binary message exchange,
+/// ping/pong frames, and proper connection closure handling.
 pub struct WebSocket {
     stream: Framed<HttpStream, Codec>,
     /// The read half of the WebSocket, responsible for receiving frames.
@@ -1652,6 +1796,10 @@ pub struct WebSocket {
     flush_sends: bool,
     /// Determines if UTF-8 validation is performed on received frames.
     check_utf8: bool,
+    /// Receiver for messages from cloned senders.
+    sender_receiver: Option<tokio::sync::mpsc::UnboundedReceiver<SenderMessage>>,
+    /// Shared closed state for cloned senders.
+    sender_closed: Arc<AtomicBool>,
 }
 
 impl WebSocket {
@@ -1697,6 +1845,46 @@ impl WebSocket {
     ///   while still using the URL's hostname for TLS identity verification.
     pub fn connect(url: Url) -> WebSocketBuilder {
         WebSocketBuilder::new(url)
+    }
+
+    /// Creates a cloneable sender handle for this WebSocket connection.
+    ///
+    /// The sender handle allows you to send messages to the WebSocket from multiple
+    /// tasks or parts of your application. Each call to this method creates a new
+    /// channel and returns a sender that can be cloned as needed.
+    ///
+    /// # Returns
+    /// A `WebSocketSender` that can be cloned and used to send messages.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use yawc::WebSocket;
+    /// use tokio::task;
+    ///
+    /// async fn websocket_handler(mut ws: WebSocket) -> yawc::Result<()> {
+    ///     let sender = ws.sender();
+    ///     
+    ///     // Clone for use in background task
+    ///     let bg_sender = sender.clone();
+    ///     task::spawn(async move {
+    ///         bg_sender.send_text("Hello from background!").unwrap();
+    ///     });
+    ///     
+    ///     // Continue using ws for receiving...
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn sender(&mut self) -> WebSocketSender {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let closed = Arc::new(AtomicBool::new(false));
+
+        self.sender_receiver = Some(rx);
+        self.sender_closed = closed.clone();
+
+        WebSocketSender {
+            sender: tx,
+            is_closed: closed,
+        }
     }
 
     async fn connect_priv(
@@ -2254,6 +2442,46 @@ impl WebSocket {
         wake_proxy.set_waker(ContextKind::Read, cx.waker());
 
         loop {
+            // First, check for messages from cloned senders
+            if let Some(receiver) = &mut self.sender_receiver {
+                match receiver.try_recv() {
+                    Ok(sender_msg) => {
+                        // Convert sender message to frame and send it
+                        let frame = match sender_msg {
+                            SenderMessage::Text(text) => FrameView::text(text.into_bytes()),
+                            SenderMessage::Binary(data) => FrameView::binary(data),
+                            SenderMessage::Frame(frame) => frame,
+                            SenderMessage::Close(close_data) => {
+                                if let Some((code, reason)) = close_data {
+                                    FrameView::close(code, reason)
+                                } else {
+                                    FrameView::close(close::CloseCode::Normal, "")
+                                }
+                            }
+                        };
+
+                        // Send the frame immediately
+                        if let Err(err) = self.start_send_unpin(frame) {
+                            return Poll::Ready(Err(err));
+                        }
+
+                        // Try to flush immediately
+                        match self.poll_flush_unpin(cx) {
+                            Poll::Ready(Ok(())) => continue,
+                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                            Poll::Pending => {} // Continue with normal frame reading
+                        }
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                        // No sender messages, continue with normal frame reading
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        // All senders dropped, clear the receiver
+                        self.sender_receiver = None;
+                    }
+                }
+            }
+
             let res = wake_proxy.with_context(|cx| self.read_half.poll_frame(&mut self.stream, cx));
             match res {
                 Poll::Ready(Err(WebSocketError::ConnectionClosed)) => {
@@ -2345,6 +2573,8 @@ impl WebSocket {
             obligated_sends: VecDeque::new(),
             flush_sends: false,
             check_utf8: opts.utf8,
+            sender_receiver: None,
+            sender_closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
