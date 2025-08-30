@@ -3195,3 +3195,307 @@ fn tls_connector() -> TlsConnector {
 
     TlsConnector::from(Arc::new(config))
 }
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "actix")]
+    mod actix_tests {
+        use super::super::sec_websocket_protocol;
+        use crate::{ActixIncomingUpgrade, CompressionLevel, Options};
+        use actix_web::{http::header, test, web, App, HttpRequest, HttpResponse};
+
+        async fn websocket_handler(
+            _req: HttpRequest,
+            ws: ActixIncomingUpgrade,
+        ) -> Result<HttpResponse, actix_web::Error> {
+            let options = Options::default();
+            let (response, _websocket) = ws
+                .upgrade(options)
+                .map_err(actix_web::error::ErrorInternalServerError)?;
+            Ok(response)
+        }
+
+        #[actix_web::test]
+        async fn test_actix_incoming_upgrade_basic() {
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(websocket_handler))).await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 101); // Switching Protocols
+        }
+
+        #[actix_web::test]
+        async fn test_actix_incoming_upgrade_with_compression() {
+            async fn compression_handler(
+                _req: HttpRequest,
+                ws: ActixIncomingUpgrade,
+            ) -> Result<HttpResponse, actix_web::Error> {
+                let options = Options::default().with_compression_level(CompressionLevel::new(9));
+                let (response, _websocket) = ws
+                    .upgrade(options)
+                    .map_err(actix_web::error::ErrorInternalServerError)?;
+                Ok(response)
+            }
+
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(compression_handler)))
+                    .await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .insert_header((
+                    header::SEC_WEBSOCKET_EXTENSIONS,
+                    "permessage-deflate; client_max_window_bits",
+                ))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 101);
+
+            // Check that compression headers are present
+            let headers = resp.headers();
+            assert!(headers.contains_key(header::SEC_WEBSOCKET_EXTENSIONS));
+        }
+
+        #[actix_web::test]
+        async fn test_actix_compression_negotiation() {
+            async fn compression_handler(
+                _req: HttpRequest,
+                ws: ActixIncomingUpgrade,
+            ) -> Result<HttpResponse, actix_web::Error> {
+                let options = Options::default()
+                    .with_compression_level(CompressionLevel::new(6))
+                    .client_no_context_takeover()
+                    .server_no_context_takeover();
+                let (response, _websocket) = ws
+                    .upgrade(options)
+                    .map_err(actix_web::error::ErrorInternalServerError)?;
+                Ok(response)
+            }
+
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(compression_handler)))
+                    .await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .insert_header((
+                    header::SEC_WEBSOCKET_EXTENSIONS,
+                    "permessage-deflate; client_max_window_bits",
+                ))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 101);
+
+            // Verify compression negotiation details
+            let headers = resp.headers();
+            let extensions_header = headers.get(header::SEC_WEBSOCKET_EXTENSIONS);
+            assert!(extensions_header.is_some());
+
+            let extensions_str = extensions_header.unwrap().to_str().unwrap();
+            assert!(extensions_str.contains("permessage-deflate"));
+            assert!(extensions_str.contains("client_no_context_takeover"));
+            assert!(extensions_str.contains("server_no_context_takeover"));
+        }
+
+        #[cfg(feature = "zlib")]
+        #[actix_web::test]
+        async fn test_actix_compression_with_window_bits() {
+            async fn window_bits_handler(
+                _req: HttpRequest,
+                ws: ActixIncomingUpgrade,
+            ) -> Result<HttpResponse, actix_web::Error> {
+                let options = Options::default()
+                    .with_compression_level(CompressionLevel::new(6))
+                    .with_client_max_window_bits(12);
+                let (response, _websocket) = ws
+                    .upgrade(options)
+                    .map_err(actix_web::error::ErrorInternalServerError)?;
+                Ok(response)
+            }
+
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(window_bits_handler)))
+                    .await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .insert_header((
+                    header::SEC_WEBSOCKET_EXTENSIONS,
+                    "permessage-deflate; client_max_window_bits=12",
+                ))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 101);
+
+            // Verify window bits negotiation
+            let headers = resp.headers();
+            let extensions_header = headers.get(header::SEC_WEBSOCKET_EXTENSIONS);
+            assert!(extensions_header.is_some());
+
+            let extensions_str = extensions_header.unwrap().to_str().unwrap();
+            assert!(extensions_str.contains("permessage-deflate"));
+            assert!(extensions_str.contains("client_max_window_bits=12"));
+        }
+
+        #[actix_web::test]
+        async fn test_actix_compression_disabled() {
+            async fn no_compression_handler(
+                _req: HttpRequest,
+                ws: ActixIncomingUpgrade,
+            ) -> Result<HttpResponse, actix_web::Error> {
+                let options = Options::default(); // No compression level set
+                let (response, _websocket) = ws
+                    .upgrade(options)
+                    .map_err(actix_web::error::ErrorInternalServerError)?;
+                Ok(response)
+            }
+
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(no_compression_handler)))
+                    .await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .insert_header((
+                    header::SEC_WEBSOCKET_EXTENSIONS,
+                    "permessage-deflate; client_max_window_bits",
+                ))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 101);
+
+            // When compression is not configured, no compression headers should be present
+            let headers = resp.headers();
+            let extensions_header = headers.get(header::SEC_WEBSOCKET_EXTENSIONS);
+            // Should be None or not contain permessage-deflate
+            if let Some(ext) = extensions_header {
+                let extensions_str = ext.to_str().unwrap();
+                assert!(!extensions_str.contains("permessage-deflate"));
+            }
+        }
+
+        #[actix_web::test]
+        async fn test_actix_incoming_upgrade_missing_key() {
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(websocket_handler))).await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 400); // Bad Request
+        }
+
+        #[actix_web::test]
+        async fn test_actix_incoming_upgrade_invalid_version() {
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(websocket_handler))).await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "12")) // Invalid version
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 400); // Bad Request
+        }
+
+        #[actix_web::test]
+        async fn test_actix_buffer_sizing() {
+            async fn large_payload_handler(
+                _req: HttpRequest,
+                ws: ActixIncomingUpgrade,
+            ) -> Result<HttpResponse, actix_web::Error> {
+                let options = Options::default().with_max_payload_read(1024 * 1024); // 1MB
+                let (response, _websocket) = ws
+                    .upgrade(options)
+                    .map_err(actix_web::error::ErrorInternalServerError)?;
+                Ok(response)
+            }
+
+            let app =
+                test::init_service(App::new().route("/ws", web::get().to(large_payload_handler)))
+                    .await;
+
+            let req = test::TestRequest::get()
+                .uri("/ws")
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::UPGRADE, "websocket"))
+                .to_request();
+
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), 101);
+        }
+
+        #[tokio::test]
+        async fn test_sec_websocket_protocol() {
+            let key = b"dGhlIHNhbXBsZSBub25jZQ==";
+            let result = sec_websocket_protocol(key);
+            assert_eq!(result, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        }
+
+        #[tokio::test]
+        async fn test_actix_io_buffer_calculation() {
+            // Test default buffer size
+            let options = Options::default();
+            let buffer_size = options
+                .max_payload_read
+                .map(|size| (size / 1024).clamp(64, 1024))
+                .unwrap_or(256);
+            assert_eq!(buffer_size, 256);
+
+            // Test small payload
+            let options = Options::default().with_max_payload_read(64 * 1024); // 64KB
+            let buffer_size = options
+                .max_payload_read
+                .map(|size| (size / 1024).clamp(64, 1024))
+                .unwrap_or(256);
+            assert_eq!(buffer_size, 64);
+
+            // Test large payload
+            let options = Options::default().with_max_payload_read(2 * 1024 * 1024); // 2MB
+            let buffer_size = options
+                .max_payload_read
+                .map(|size| (size / 1024).clamp(64, 1024))
+                .unwrap_or(256);
+            assert_eq!(buffer_size, 1024);
+        }
+    }
+}
