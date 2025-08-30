@@ -35,12 +35,13 @@ pub async fn main() -> yawc::Result<()> {
             }
         });
 
-        // Heartbeat task
+        // Heartbeat task - now using ping for real keep-alive
         let heartbeat_task = tokio::spawn(async move {
             sleep(Duration::from_millis(200)).await;
 
-            if let Err(e) = heartbeat_sender.send_text("heartbeat") {
-                eprintln!("Heartbeat sender error: {}", e);
+            // Use ping for proper WebSocket keep-alive
+            if let Err(e) = heartbeat_sender.ping(b"heartbeat".to_vec()) {
+                eprintln!("Heartbeat ping error: {}", e);
             }
         });
 
@@ -60,6 +61,16 @@ pub async fn main() -> yawc::Result<()> {
                 OpCode::Binary => {
                     println!("Received binary: {} bytes", frame.payload.len());
                     sender.send_binary(frame.payload.to_vec())?;
+                }
+                OpCode::Ping => {
+                    let ping_data = std::str::from_utf8(&frame.payload).unwrap_or("binary data");
+                    println!("Received ping: {}", ping_data);
+                    // Respond with pong (note: YAWC automatically handles this, but we can also do it manually)
+                    sender.pong(frame.payload.to_vec())?;
+                }
+                OpCode::Pong => {
+                    let pong_data = std::str::from_utf8(&frame.payload).unwrap_or("binary data");
+                    println!("Received pong: {}", pong_data);
                 }
                 OpCode::Close => {
                     println!("Received close frame");
@@ -87,6 +98,7 @@ pub async fn main() -> yawc::Result<()> {
     println!("✅ WebSocketSender API is ready for NATS integration!");
     println!("✅ Multiple cloned senders can be created from a single WebSocket");
     println!("✅ Each sender can send messages independently");
+    println!("✅ Senders can send ping/pong frames for keep-alive");
     println!("✅ Senders can close the connection gracefully with .close()");
     println!("✅ This replaces the need for actix-ws::Session cloning");
 
@@ -102,6 +114,24 @@ pub async fn main() -> yawc::Result<()> {
         // Or close with specific code and reason
         use yawc::close::CloseCode;
         sender.close_with_code(Some((CloseCode::Away, "Server shutdown".to_string())))?;
+
+        Ok(())
+    }
+
+    // Example of ping/pong functionality
+    #[allow(unused)]
+    fn demonstrate_ping_pong_api(sender: yawc::WebSocketSender) -> yawc::Result<()> {
+        // Send a ping with custom payload
+        sender.ping(b"keep-alive-check".to_vec())?;
+
+        // Send an empty ping
+        sender.ping(vec![])?;
+
+        // Send a pong (useful for unidirectional heartbeats)
+        sender.pong(b"heartbeat".to_vec())?;
+
+        // Send an empty pong
+        sender.pong(vec![])?;
 
         Ok(())
     }

@@ -1652,6 +1652,8 @@ impl Future for WebSocketBuilder {
 /// - [`send_text`](WebSocketSender::send_text) - Send text messages
 /// - [`send_binary`](WebSocketSender::send_binary) - Send binary data
 /// - [`send_frame`](WebSocketSender::send_frame) - Send raw WebSocket frames
+/// - [`ping`](WebSocketSender::ping) - Send ping frames for keep-alive or latency measurement
+/// - [`pong`](WebSocketSender::pong) - Send pong frames (typically in response to pings)
 /// - [`close`](WebSocketSender::close) - Close the connection gracefully
 /// - [`close_with_code`](WebSocketSender::close_with_code) - Close with specific code and reason
 /// - [`is_closed`](WebSocketSender::is_closed) - Check connection status
@@ -1717,6 +1719,8 @@ enum SenderMessage {
     Text(String),
     Binary(Vec<u8>),
     Close(Option<(close::CloseCode, String)>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
 }
 
 impl WebSocketSender {
@@ -1802,6 +1806,74 @@ impl WebSocketSender {
     /// Check if the WebSocket connection is closed.
     pub fn is_closed(&self) -> bool {
         self.is_closed.load(Ordering::Relaxed)
+    }
+
+    /// Send a ping frame through the WebSocket connection.
+    ///
+    /// Ping frames are used for connection keep-alive and latency measurement.
+    /// The remote endpoint should respond with a pong frame containing the same payload.
+    ///
+    /// # Arguments
+    /// * `data` - Optional payload data for the ping frame (max 125 bytes)
+    ///
+    /// # Returns
+    /// `Ok(())` if the ping was queued successfully, or `Err(WebSocketError)` if the connection is closed.
+    ///
+    /// # Example
+    /// ```no_run
+    /// # use yawc::WebSocketSender;
+    /// # async fn example(sender: WebSocketSender) -> yawc::Result<()> {
+    /// // Send a ping with custom data
+    /// sender.ping(b"timestamp:12345".to_vec())?;
+    ///
+    /// // Send an empty ping
+    /// sender.ping(vec![])?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn ping(&self, data: impl Into<Vec<u8>>) -> Result<()> {
+        if self.is_closed.load(Ordering::Relaxed) {
+            return Err(WebSocketError::ConnectionClosed);
+        }
+
+        let data = data.into();
+        self.sender
+            .send(SenderMessage::Ping(data))
+            .map_err(|_| WebSocketError::ConnectionClosed)
+    }
+
+    /// Send a pong frame through the WebSocket connection.
+    ///
+    /// Pong frames are typically sent in response to ping frames, but can also be sent
+    /// unsolicited as a unidirectional heartbeat.
+    ///
+    /// # Arguments
+    /// * `data` - Optional payload data for the pong frame (max 125 bytes)
+    ///
+    /// # Returns
+    /// `Ok(())` if the pong was queued successfully, or `Err(WebSocketError)` if the connection is closed.
+    ///
+    /// # Example
+    /// ```no_run
+    /// # use yawc::WebSocketSender;
+    /// # async fn example(sender: WebSocketSender) -> yawc::Result<()> {
+    /// // Send a pong response
+    /// sender.pong(b"echo data".to_vec())?;
+    ///
+    /// // Send an empty pong
+    /// sender.pong(vec![])?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn pong(&self, data: impl Into<Vec<u8>>) -> Result<()> {
+        if self.is_closed.load(Ordering::Relaxed) {
+            return Err(WebSocketError::ConnectionClosed);
+        }
+
+        let data = data.into();
+        self.sender
+            .send(SenderMessage::Pong(data))
+            .map_err(|_| WebSocketError::ConnectionClosed)
     }
 }
 
@@ -2486,6 +2558,8 @@ impl WebSocket {
                                     FrameView::close(close::CloseCode::Normal, "")
                                 }
                             }
+                            SenderMessage::Ping(data) => FrameView::ping(data),
+                            SenderMessage::Pong(data) => FrameView::pong(data),
                         };
 
                         // Send the frame immediately
@@ -3842,6 +3916,52 @@ mod tests {
 
             // Test that sending after close fails
             assert!(websocket_sender.send_text("test").is_err());
+        }
+
+        #[tokio::test]
+        async fn test_websocket_sender_ping_pong_functionality() {
+            use std::sync::{atomic::AtomicBool, Arc};
+            use tokio::sync::mpsc;
+
+            // Create a mock WebSocketSender to test ping/pong functionality
+            let (sender, mut receiver) = mpsc::unbounded_channel();
+            let is_closed = Arc::new(AtomicBool::new(false));
+
+            let websocket_sender = crate::WebSocketSender {
+                sender,
+                is_closed: is_closed.clone(),
+            };
+
+            // Test ping
+            let ping_data = b"test-ping".to_vec();
+            let result = websocket_sender.ping(ping_data.clone());
+            assert!(result.is_ok());
+
+            // Verify ping message was sent
+            assert!(receiver.try_recv().is_ok());
+
+            // Test pong
+            let pong_data = b"test-pong".to_vec();
+            let result = websocket_sender.pong(pong_data.clone());
+            assert!(result.is_ok());
+
+            // Verify pong message was sent
+            assert!(receiver.try_recv().is_ok());
+
+            // Test empty ping
+            let result = websocket_sender.ping(vec![]);
+            assert!(result.is_ok());
+            assert!(receiver.try_recv().is_ok());
+
+            // Test empty pong
+            let result = websocket_sender.pong(vec![]);
+            assert!(result.is_ok());
+            assert!(receiver.try_recv().is_ok());
+
+            // Test that ping/pong fail after close
+            websocket_sender.close().unwrap();
+            assert!(websocket_sender.ping(vec![]).is_err());
+            assert!(websocket_sender.pong(vec![]).is_err());
         }
     }
 }
