@@ -1,0 +1,150 @@
+name: Tests
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry
+        uses: actions/cache@v3
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache cargo index
+        uses: actions/cache@v3
+        with:
+          path: ~/.cargo/git
+          key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache cargo build
+        uses: actions/cache@v3
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Check formatting
+        run: cargo fmt -- --check --verbose
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Build all features
+        run: cargo build --verbose --all-features --all-targets
+
+      - name: Run unit tests
+        run: cargo test --verbose --all-features
+
+      - name: Build examples
+        run: |
+          cargo build --release --example echo_server --features hyper
+          cargo build --release --example autobahn_client --features hyper
+          cargo build --release --example actix --features "actix,logging"
+          cargo build --release --example axum --features axum
+
+  autobahn:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python and Autobahn
+        run: |
+          python -m pip install --upgrade pip
+          pip install autobahntestsuite
+
+      - name: Cache cargo build
+        uses: actions/cache@v3
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build release binaries
+        run: |
+          cargo build --release --example echo_server --features hyper
+          cargo build --release --example autobahn_client --features hyper
+
+      - name: Run Autobahn Client Tests
+        run: |
+          # Start Autobahn test server
+          wstest -m fuzzingserver -s examples/nodejs/autobahn/fuzzingserver.json &
+          SERVER_PID=$!
+          sleep 3
+          
+          # Run our client
+          cargo run --release --example autobahn_client --features hyper
+          
+          # Stop test server
+          kill $SERVER_PID || true
+
+      - name: Run Autobahn Server Tests  
+        run: |
+          # Start our echo server
+          cargo run --release --example echo_server --features hyper &
+          SERVER_PID=$!
+          sleep 3
+          
+          # Run Autobahn client against our server
+          wstest -m fuzzingclient -s examples/nodejs/autobahn/fuzzingclient.json
+          
+          # Stop our server
+          kill $SERVER_PID || true
+
+      - name: Upload Autobahn Reports
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: autobahn-reports
+          path: reports/
+          retention-days: 7
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '18'
+
+      - name: Cache cargo build
+        uses: actions/cache@v3
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install Node.js dependencies
+        run: |
+          cd examples/nodejs
+          npm install
+
+      - name: Build actix example
+        run: cargo build --release --example actix --features "actix,logging"
+
+      - name: Run compression verification tests
+        run: |
+          cd examples/nodejs
+          # Start actix server in background
+          cargo run --release --example actix --features "actix,logging" &
+          SERVER_PID=$!
+          sleep 3
+          
+          # Run compression test
+          node ws_compression_test.js
+          
+          # Stop server
+          kill $SERVER_PID || true

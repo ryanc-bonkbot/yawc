@@ -19,7 +19,7 @@ readme = "README.md"
 rust-version = "1.82.0"
 
 # Package build settings
-exclude = ["/.github/*", "/examples/*", "/tests/*", "/.gitignore"]
+exclude = ["/.github/*", "/examples/*", "/.gitignore"]
 include = ["/src/**/*", "/Cargo.toml", "/README.md", "/LICENSE"]
 
 # Documentation settings
@@ -53,6 +53,31 @@ required-features = ["axum", "reqwest", "json"]
 name = "actix"
 path = "examples/actix.rs"
 required-features = ["actix", "logging"]
+
+[[example]]
+name = "echo_server"
+path = "examples/echo_server.rs"
+required-features = ["axum"]
+
+[[example]]
+name = "proxy"
+path = "examples/proxy.rs"
+required-features = ["axum"]
+
+[[example]]
+name = "client"
+path = "examples/client.rs"
+required-features = ["reqwest"]
+
+[[example]]
+name = "custom_dns"
+path = "examples/custom_dns.rs"
+required-features = ["reqwest"]
+
+[[example]]
+name = "autobahn_client"
+path = "examples/autobahn_client.rs"
+required-features = ["reqwest"]
 
 # ==============================================================================
 # Common dependencies (shared across all targets)

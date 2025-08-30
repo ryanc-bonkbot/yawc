@@ -434,43 +434,41 @@ where
     /// - The protocol version (must be 13)
     /// - Any extension offers from the client
     /// - The upgrade future from Hyper
-    fn from_request_parts(
+    async fn from_request_parts(
         parts: &mut http::request::Parts,
         _state: &S,
-    ) -> impl Future<Output = std::result::Result<Self, Self::Rejection>> + Send {
-        async move {
-            let key = parts
-                .headers
-                .get(header::SEC_WEBSOCKET_KEY)
-                .ok_or(http::StatusCode::BAD_REQUEST)?;
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let key = parts
+            .headers
+            .get(header::SEC_WEBSOCKET_KEY)
+            .ok_or(http::StatusCode::BAD_REQUEST)?;
 
-            if parts
-                .headers
-                .get(header::SEC_WEBSOCKET_VERSION)
-                .map(|v| v.as_bytes())
-                != Some(b"13")
-            {
-                return Err(hyper::StatusCode::BAD_REQUEST);
-            }
-
-            let extensions = parts
-                .headers
-                .get(header::SEC_WEBSOCKET_EXTENSIONS)
-                .and_then(|h| h.to_str().ok())
-                .map(WebSocketExtensions::from_str)
-                .and_then(std::result::Result::ok);
-
-            let on_upgrade = parts
-                .extensions
-                .remove::<hyper::upgrade::OnUpgrade>()
-                .ok_or(hyper::StatusCode::BAD_REQUEST)?;
-
-            Ok(Self {
-                on_upgrade,
-                extensions,
-                key: sec_websocket_protocol(key.as_bytes()),
-            })
+        if parts
+            .headers
+            .get(header::SEC_WEBSOCKET_VERSION)
+            .map(|v| v.as_bytes())
+            != Some(b"13")
+        {
+            return Err(hyper::StatusCode::BAD_REQUEST);
         }
+
+        let extensions = parts
+            .headers
+            .get(header::SEC_WEBSOCKET_EXTENSIONS)
+            .and_then(|h| h.to_str().ok())
+            .map(WebSocketExtensions::from_str)
+            .and_then(std::result::Result::ok);
+
+        let on_upgrade = parts
+            .extensions
+            .remove::<hyper::upgrade::OnUpgrade>()
+            .ok_or(hyper::StatusCode::BAD_REQUEST)?;
+
+        Ok(Self {
+            on_upgrade,
+            extensions,
+            key: sec_websocket_protocol(key.as_bytes()),
+        })
     }
 }
 
@@ -506,7 +504,7 @@ impl IncomingUpgrade {
         // This allows for better throughput when handling thousands of concurrent connections
         let buffer_size = options
             .max_payload_read
-            .map(|size| (size / 1024).max(64).min(1024)) // Scale with payload size, 64-1024 range
+            .map(|size| (size / 1024).clamp(64, 1024)) // Scale with payload size, 64-1024 range
             .unwrap_or(256); // Default to 256 for good balance of memory vs throughput
 
         let (tx, rx) = mpsc::channel(buffer_size);
@@ -514,9 +512,7 @@ impl IncomingUpgrade {
         let response = builder.body(body);
 
         // Create optimized stream for the payload reader
-        let reader_stream = self
-            .payload
-            .map(|res| res.map_err(|e| io::Error::new(io::ErrorKind::Other, e)));
+        let reader_stream = self.payload.map(|res| res.map_err(io::Error::other));
         let reader: Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>> =
             Box::pin(reader_stream);
 
@@ -761,11 +757,14 @@ impl WakeProxy {
 }
 
 #[cfg(feature = "actix")]
+type ActixReader = tokio_util::io::StreamReader<
+    Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>>,
+    Bytes,
+>;
+
+#[cfg(feature = "actix")]
 pub struct ActixIo {
-    reader: tokio_util::io::StreamReader<
-        Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>>,
-        Bytes,
-    >,
+    reader: ActixReader,
     writer: tokio_util::sync::PollSender<Bytes>,
     /// Track if the connection is closed to avoid unnecessary operations
     is_closed: bool,
@@ -1725,7 +1724,7 @@ impl WebSocket {
     /// # Parameters
     /// - `url`: The WebSocket URL to connect to, which should specify either `ws` or `wss` scheme.
     /// - `io`: An I/O stream that implements `AsyncWrite` and `AsyncRead`, allowing WebSocket communication
-    ///         over this stream after the handshake completes. Typically, this is a `TcpStream`.
+    ///   over this stream after the handshake completes. Typically, this is a `TcpStream`.
     /// - `options`: [`Options`] to configure the WebSocket connection, such as compression and ping intervals.
     ///
     /// # Returns

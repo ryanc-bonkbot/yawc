@@ -14,7 +14,8 @@ Yet another websocket crate. But a fast, secure, and RFC-compliant WebSocket imp
 - **Advanced Compression**: Support for permessage-deflate (RFC 7692)
 - **Zero-Copy Design**: Efficient frame processing with minimal allocations
 - **Automatic Frame Management**: Handles control frames and fragmentation
-- **Autobahn Test Suite**: Passes all test cases for both client and server modes
+- **Comprehensive Testing**: 55+ tests including Autobahn protocol compliance suite
+- **Production Ready**: Optimized for thousands of concurrent connections with dynamic buffering
 - **WebAssembly Support**: Works seamlessly in WASM environments for browser-based applications
 
 ## Which crate should I use?

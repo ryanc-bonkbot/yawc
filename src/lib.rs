@@ -64,6 +64,8 @@
 //!
 //! # Server Example
 //! ```rust
+//! # #[cfg(not(feature = "actix"))]
+//! # {
 //! use http_body_util::Empty;
 //! use futures::StreamExt;
 //! use hyper::{Request, body::{Incoming, Bytes}, Response};
@@ -84,6 +86,7 @@
 //!
 //!     Ok(response)
 //! }
+//! # }
 //! ```
 //!
 //! # Memory Safety
