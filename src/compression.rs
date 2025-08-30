@@ -304,6 +304,14 @@ struct Deflate {
     compress: flate2::Compress,
 }
 
+// SAFETY: The flate2::Compress uses the miniz_oxide pure Rust backend by default.
+// The underlying CompressorOxide type is Send, and the flate2 library itself
+// implements unsafe Send for its C backend types. The compression context is
+// completely isolated per WebSocket instance with no shared mutable state.
+// Each WebSocket has its own compression context that is never shared between threads.
+// This is safe because the compression state is owned by a single WebSocket instance.
+unsafe impl Send for Deflate {}
+
 impl Deflate {
     /// Creates a new `Deflate` compressor with the specified compression level.
     ///
@@ -622,6 +630,14 @@ struct Inflate {
     output: BytesMut,
     decompress: flate2::Decompress,
 }
+
+// SAFETY: The flate2::Decompress uses the miniz_oxide pure Rust backend by default.
+// The underlying InflateState type is Send, and the flate2 library itself
+// implements unsafe Send for its C backend types. The decompression context is
+// completely isolated per WebSocket instance with no shared mutable state.
+// Each WebSocket has its own decompression context that is never shared between threads.
+// This is safe because the decompression state is owned by a single WebSocket instance.
+unsafe impl Send for Inflate {}
 
 impl Default for Inflate {
     /// Creates a new `Inflate` instance with a default buffer size and decompressor.

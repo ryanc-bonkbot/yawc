@@ -1,3 +1,16 @@
+/// YAWC WebSocket Integration Example for Actix-Web
+///
+/// This example demonstrates how to use YAWC's WebSocket implementation with actix-web.
+///
+/// Key features demonstrated:
+/// - WebSocket upgrade using ActixIncomingUpgrade extractor
+/// - Compression support with configurable levels
+/// - Send trait compatibility (WebSocket can be moved across tasks)
+/// - Bi-directional message handling (text and binary)
+/// - HTML test interface for easy testing
+///
+/// The WebSocket type implements Send, making it suitable for use in async tasks
+/// and compatible with actix-web's concurrency model.
 use actix_web::{web, App, Error, HttpResponse, HttpServer};
 use futures::{SinkExt, StreamExt};
 use yawc::{
@@ -146,6 +159,9 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
         debug!("WebSocket connection established with compression support");
     }
 
+    // Spawn a new task to handle the WebSocket connection.
+    // This demonstrates that WebSocket implements Send - it can be moved
+    // across task boundaries, which is essential for actix-web integration.
     actix_web::rt::spawn(async move {
         #[cfg(feature = "logging")]
         debug!("WebSocket connection handler task started");
