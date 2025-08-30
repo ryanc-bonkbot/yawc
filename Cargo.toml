@@ -52,7 +52,7 @@ required-features = ["axum", "reqwest", "json"]
 [[example]]
 name = "actix"
 path = "examples/actix.rs"
-required-features = ["actix"]
+required-features = ["actix", "logging"]
 
 # ==============================================================================
 # Common dependencies (shared across all targets)
@@ -131,6 +131,7 @@ flate2 = "1"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 anyhow = "1"
 axum = "0.8"
+env_logger = "0.11"
 hyper = { version = "1.6", features = ["http1", "server", "client"] }
 log = "0.4.22"
 reqwest = { version = "0.12", default-features = false, features = [

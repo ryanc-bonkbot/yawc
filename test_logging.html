@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title>WebSocket Test with Logging</title>
+</head>
+
+<body>
+  <h1>WebSocket Test</h1>
+  <div>
+    <button onclick="connect()">Connect</button>
+    <button onclick="sendText()">Send Text</button>
+    <button onclick="sendBinary()">Send Binary</button>
+    <button onclick="disconnect()">Disconnect</button>
+  </div>
+  <div>
+    <h3>Messages:</h3>
+    <div id="messages"></div>
+  </div>
+
+  <script>
+    let socket = null;
+
+    function log(message) {
+      const div = document.createElement('div');
+      div.textContent = new Date().toLocaleTimeString() + ': ' + message;
+      document.getElementById('messages').appendChild(div);
+    }
+
+    function connect() {
+      if (socket) {
+        log('Already connected');
+        return;
+      }
+
+      socket = new WebSocket('ws://127.0.0.1:3000/ws');
+
+      socket.onopen = function (event) {
+        log('Connected to WebSocket server');
+      };
+
+      socket.onmessage = function (event) {
+        log('Received: ' + event.data);
+      };
+
+      socket.onclose = function (event) {
+        log('Connection closed');
+        socket = null;
+      };
+
+      socket.onerror = function (error) {
+        log('Error: ' + error);
+      };
+    }
+
+    function sendText() {
+      if (!socket) {
+        log('Not connected');
+        return;
+      }
+      const message = 'Hello from browser! Time: ' + new Date().toISOString();
+      socket.send(message);
+      log('Sent text: ' + message);
+    }
+
+    function sendBinary() {
+      if (!socket) {
+        log('Not connected');
+        return;
+      }
+      const data = new Uint8Array([72, 101, 108, 108, 111]); // "Hello" in bytes
+      socket.send(data);
+      log('Sent binary data: ' + Array.from(data).join(','));
+    }
+
+    function disconnect() {
+      if (socket) {
+        socket.close();
+        log('Disconnecting...');
+      }
+    }
+  </script>
+</body>
+
+</html>

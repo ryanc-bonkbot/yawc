@@ -5,22 +5,189 @@ use yawc::{
     CompressionLevel, IncomingUpgrade, Options,
 };
 
-async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
-    let options = Options::default().with_compression_level(CompressionLevel::best());
-    let (response, mut socket) = ws.upgrade(options).unwrap();
+#[cfg(feature = "logging")]
+use log::{debug, info, warn, error};
 
-    actix_web::rt::spawn(async move {
-        while let Some(frame) = socket.next().await {
-            match frame.opcode {
-                OpCode::Text => {
-                    let _ = socket.send(FrameView::text(frame.payload)).await;
-                }
-                OpCode::Binary => {
-                    let _ = socket.send(FrameView::binary(frame.payload)).await;
-                }
-                _ => {}
+async fn index() -> HttpResponse {
+    let html = r#"
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WebSocket Test - YAWC Actix Example</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        button { margin: 5px; padding: 10px; }
+        #messages { border: 1px solid #ccc; height: 300px; overflow-y: scroll; padding: 10px; margin-top: 10px; }
+        .message { margin: 2px 0; }
+        .sent { color: blue; }
+        .received { color: green; }
+        .status { color: orange; }
+        .error { color: red; }
+    </style>
+</head>
+<body>
+    <h1>WebSocket Test - YAWC Actix Example</h1>
+    <div>
+        <button onclick="connect()">Connect</button>
+        <button onclick="sendText()">Send Text</button>
+        <button onclick="sendBinary()">Send Binary</button>
+        <button onclick="disconnect()">Disconnect</button>
+        <button onclick="clearMessages()">Clear Messages</button>
+    </div>
+    <div>
+        <h3>Messages:</h3>
+        <div id="messages"></div>
+    </div>
+
+    <script>
+        let socket = null;
+        
+        function log(message, className = '') {
+            const div = document.createElement('div');
+            div.className = 'message ' + className;
+            div.textContent = new Date().toLocaleTimeString() + ': ' + message;
+            const messages = document.getElementById('messages');
+            messages.appendChild(div);
+            messages.scrollTop = messages.scrollHeight;
+        }
+        
+        function connect() {
+            if (socket) {
+                log('Already connected', 'status');
+                return;
+            }
+            
+            log('Connecting to WebSocket...', 'status');
+            socket = new WebSocket('ws://127.0.0.1:3000/ws');
+            
+            socket.onopen = function(event) {
+                log('Connected to WebSocket server', 'status');
+            };
+            
+            socket.onmessage = function(event) {
+                log('Received: ' + event.data, 'received');
+            };
+            
+            socket.onclose = function(event) {
+                log('Connection closed (code: ' + event.code + ')', 'status');
+                socket = null;
+            };
+            
+            socket.onerror = function(error) {
+                log('Error: ' + error, 'error');
+            };
+        }
+        
+        function sendText() {
+            if (!socket) {
+                log('Not connected', 'error');
+                return;
+            }
+            const message = 'Hello from browser! Time: ' + new Date().toISOString();
+            socket.send(message);
+            log('Sent text: ' + message, 'sent');
+        }
+        
+        function sendBinary() {
+            if (!socket) {
+                log('Not connected', 'error');
+                return;
+            }
+            const data = new Uint8Array([72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100]); // "Hello World"
+            socket.send(data);
+            log('Sent binary data: ' + Array.from(data).join(','), 'sent');
+        }
+        
+        function disconnect() {
+            if (socket) {
+                socket.close();
+                log('Disconnecting...', 'status');
             }
         }
+        
+        function clearMessages() {
+            document.getElementById('messages').innerHTML = '';
+        }
+    </script>
+</body>
+</html>
+    "#;
+    
+    HttpResponse::Ok()
+        .content_type("text/html; charset=utf-8")
+        .body(html)
+}
+
+async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
+    #[cfg(feature = "logging")]
+    info!("WebSocket upgrade request received");
+    
+    let options = Options::default().with_compression_level(CompressionLevel::best());
+    
+    #[cfg(feature = "logging")]
+    debug!("WebSocket options configured with compression level: {:?}", CompressionLevel::best());
+    
+    let (response, mut socket) = ws.upgrade(options).unwrap();
+    
+    #[cfg(feature = "logging")]
+    info!("WebSocket handshake completed successfully");
+
+    actix_web::rt::spawn(async move {
+        #[cfg(feature = "logging")]
+        debug!("WebSocket connection handler task started");
+        
+        let mut frame_count = 0u64;
+        
+        while let Some(frame) = socket.next().await {
+            frame_count += 1;
+            
+            #[cfg(feature = "logging")]
+            debug!("Received frame #{}: opcode={:?}, payload_len={}", 
+                   frame_count, frame.opcode, frame.payload.len());
+            
+            match frame.opcode {
+                OpCode::Text => {
+                    #[cfg(feature = "logging")]
+                    debug!("Processing text frame, echoing back");
+                    
+                    if let Err(e) = socket.send(FrameView::text(frame.payload)).await {
+                        #[cfg(feature = "logging")]
+                        error!("Failed to send text frame: {:?}", e);
+                        break;
+                    }
+                }
+                OpCode::Binary => {
+                    #[cfg(feature = "logging")]
+                    debug!("Processing binary frame, echoing back");
+                    
+                    if let Err(e) = socket.send(FrameView::binary(frame.payload)).await {
+                        #[cfg(feature = "logging")]
+                        error!("Failed to send binary frame: {:?}", e);
+                        break;
+                    }
+                }
+                OpCode::Close => {
+                    #[cfg(feature = "logging")]
+                    info!("Received close frame, terminating connection");
+                    break;
+                }
+                OpCode::Ping => {
+                    #[cfg(feature = "logging")]
+                    debug!("Received ping frame");
+                }
+                OpCode::Pong => {
+                    #[cfg(feature = "logging")]
+                    debug!("Received pong frame");
+                }
+                _ => {
+                    #[cfg(feature = "logging")]
+                    warn!("Received unexpected frame type: {:?}", frame.opcode);
+                }
+            }
+        }
+        
+        #[cfg(feature = "logging")]
+        info!("WebSocket connection closed, processed {} frames total", frame_count);
     });
 
     Ok(response)
@@ -28,8 +195,24 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    HttpServer::new(|| App::new().route("/ws", web::get().to(ws_handler)))
-        .bind(("127.0.0.1", 3000))?
-        .run()
-        .await
+    #[cfg(feature = "logging")]
+    {
+        env_logger::init();
+        info!("Starting WebSocket server with logging enabled");
+    }
+    
+    #[cfg(feature = "logging")]
+    info!("Server binding to 127.0.0.1:3000");
+    
+    HttpServer::new(|| {
+        #[cfg(feature = "logging")]
+        debug!("Creating new HttpServer instance");
+        
+        App::new()
+            .route("/", web::get().to(index))
+            .route("/ws", web::get().to(ws_handler))
+    })
+    .bind(("127.0.0.1", 3000))?
+    .run()
+    .await
 }
