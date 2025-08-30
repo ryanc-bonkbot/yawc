@@ -83,9 +83,11 @@ async fn index() -> HttpResponse {
                 log('Not connected', 'error');
                 return;
             }
-            const message = 'Hello from browser! Time: ' + new Date().toISOString();
+            // Send a larger, more compressible message
+            const repeatableText = 'This is a test message that repeats many times to demonstrate compression effectiveness. ';
+            const message = repeatableText.repeat(20) + 'Time: ' + new Date().toISOString();
             socket.send(message);
-            log('Sent text: ' + message, 'sent');
+            log('Sent text (' + message.length + ' chars): ' + message.substring(0, 100) + '...', 'sent');
         }
         
         function sendBinary() {
@@ -93,9 +95,14 @@ async fn index() -> HttpResponse {
                 log('Not connected', 'error');
                 return;
             }
-            const data = new Uint8Array([72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100]); // "Hello World"
+            // Create a larger binary payload with repeating pattern
+            const pattern = new Uint8Array([72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100, 33]); // "Hello World!"
+            const data = new Uint8Array(pattern.length * 50); // Repeat pattern 50 times
+            for (let i = 0; i < 50; i++) {
+                data.set(pattern, i * pattern.length);
+            }
             socket.send(data);
-            log('Sent binary data: ' + Array.from(data).join(','), 'sent');
+            log('Sent binary data (' + data.length + ' bytes): repeating pattern', 'sent');
         }
         
         function disconnect() {
@@ -130,7 +137,11 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
     let (response, mut socket) = ws.upgrade(options).unwrap();
     
     #[cfg(feature = "logging")]
-    info!("WebSocket handshake completed successfully");
+    {
+        info!("WebSocket handshake completed successfully");
+        // Try to extract compression info from the socket
+        debug!("WebSocket connection established with compression support");
+    }
 
     actix_web::rt::spawn(async move {
         #[cfg(feature = "logging")]
@@ -148,9 +159,10 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
             match frame.opcode {
                 OpCode::Text => {
                     #[cfg(feature = "logging")]
-                    debug!("Processing text frame, echoing back");
+                    debug!("Processing text frame, echoing back with compression");
                     
-                    if let Err(e) = socket.send(FrameView::text(frame.payload)).await {
+                    let echo_frame = FrameView::text(frame.payload);
+                    if let Err(e) = socket.send(echo_frame).await {
                         #[cfg(feature = "logging")]
                         error!("Failed to send text frame: {:?}", e);
                         break;
@@ -158,9 +170,10 @@ async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
                 }
                 OpCode::Binary => {
                     #[cfg(feature = "logging")]
-                    debug!("Processing binary frame, echoing back");
+                    debug!("Processing binary frame, echoing back with compression");
                     
-                    if let Err(e) = socket.send(FrameView::binary(frame.payload)).await {
+                    let echo_frame = FrameView::binary(frame.payload);
+                    if let Err(e) = socket.send(echo_frame).await {
                         #[cfg(feature = "logging")]
                         error!("Failed to send binary frame: {:?}", e);
                         break;
