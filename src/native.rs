@@ -474,7 +474,7 @@ where
 
 #[cfg_attr(docsrs, doc(cfg(feature = "actix")))]
 #[cfg(feature = "actix")]
-pub struct IncomingUpgrade {
+pub struct ActixIncomingUpgrade {
     key: String,
     payload: Payload,
     extensions: Option<WebSocketExtensions>,
@@ -482,7 +482,7 @@ pub struct IncomingUpgrade {
 
 #[cfg_attr(docsrs, doc(cfg(feature = "actix")))]
 #[cfg(feature = "actix")]
-impl IncomingUpgrade {
+impl ActixIncomingUpgrade {
     pub fn upgrade(self, options: Options) -> Result<(ActixHttpResponse, WebSocket)> {
         let mut builder = ActixHttpResponse::build(ActixStatusCode::SWITCHING_PROTOCOLS);
         builder.insert_header((aw_header::CONNECTION, "upgrade"));
@@ -542,7 +542,7 @@ impl IncomingUpgrade {
 }
 
 #[cfg(feature = "actix")]
-impl actix_web::FromRequest for IncomingUpgrade {
+impl actix_web::FromRequest for ActixIncomingUpgrade {
     type Error = actix_web::Error;
     type Future = Ready<std::result::Result<Self, Self::Error>>;
 

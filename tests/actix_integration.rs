@@ -1,9 +1,9 @@
 #[cfg(feature = "actix")]
 mod actix_tests {
     use actix_web::{test, web, App, Error, HttpResponse};
-    use yawc::{DeflateOptions, IncomingUpgrade, Options};
+    use yawc::{DeflateOptions, ActixIncomingUpgrade, Options};
 
-    async fn websocket_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
+    async fn websocket_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
         let options = Options {
             compression: Some(DeflateOptions::default()),
             max_payload_read: Some(1024 * 1024), // 1MB
@@ -75,7 +75,7 @@ mod actix_tests {
 
     #[actix_web::test]
     async fn test_actix_websocket_production_options() {
-        async fn production_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
+        async fn production_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
             // Production-optimized options
             let options = Options {
                 max_payload_read: Some(1024 * 1024),    // 1MB max message

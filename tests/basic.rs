@@ -38,10 +38,10 @@ async fn test_compression_functionality() {
 #[tokio::test]
 async fn test_actix_integration() {
     use actix_web::{test, web, App};
-    use yawc::IncomingUpgrade;
+    use yawc::ActixIncomingUpgrade;
 
     async fn websocket_handler(
-        ws: IncomingUpgrade,
+        ws: ActixIncomingUpgrade,
     ) -> Result<actix_web::HttpResponse, actix_web::Error> {
         let options = Options::default();
         let (response, _websocket) = ws

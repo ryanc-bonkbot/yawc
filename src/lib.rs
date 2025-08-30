@@ -16,7 +16,6 @@
 //!
 //! - `axum`: Enables WebSocket support for the axum web framework through an extractor. Allows handling
 //!   WebSocket connections in axum route handlers.
-//! - `actix`: Enables WebSocket support for the actix-web framework through an extractor.
 //!
 //! - `zlib`: Enables advanced compression options using zlib, including window size control. This allows
 //!   fine-tuning of the compression level and memory usage through `client_max_window_bits` and
@@ -64,8 +63,6 @@
 //!
 //! # Server Example
 //! ```rust
-//! # #[cfg(not(feature = "actix"))]
-//! # {
 //! use http_body_util::Empty;
 //! use futures::StreamExt;
 //! use hyper::{Request, body::{Incoming, Bytes}, Response};
@@ -76,17 +73,18 @@
 //! ) -> yawc::Result<Response<Empty<Bytes>>> {
 //!     let (response, fut) = WebSocket::upgrade(&mut req)?;
 //!
-//!     tokio::spawn(async move {
+//!     // Note: In a real server, you would handle the WebSocket connection
+//!     // in a spawned task or directly in your handler
+//!     let _ws_future = async move {
 //!         if let Ok(mut ws) = fut.await {
 //!             while let Some(frame) = ws.next().await {
 //!               // Process frames from the client here
 //!             }
 //!         }
-//!     });
+//!     };
 //!
 //!     Ok(response)
 //! }
-//! # }
 //! ```
 //!
 //! # Memory Safety
@@ -103,9 +101,6 @@
 //! - Efficient handling of fragmented messages
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
-
-#[cfg(all(feature = "axum", feature = "actix"))]
-compile_error!("features `axum` and `actix` cannot be enabled together");
 
 #[doc(hidden)]
 #[cfg(target_arch = "wasm32")]

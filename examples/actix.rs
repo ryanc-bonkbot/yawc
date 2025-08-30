@@ -2,7 +2,7 @@ use actix_web::{web, App, Error, HttpResponse, HttpServer};
 use futures::{SinkExt, StreamExt};
 use yawc::{
     frame::{FrameView, OpCode},
-    CompressionLevel, IncomingUpgrade, Options,
+    ActixIncomingUpgrade, CompressionLevel, Options,
 };
 
 #[cfg(feature = "logging")]
@@ -125,7 +125,7 @@ async fn index() -> HttpResponse {
         .body(html)
 }
 
-async fn ws_handler(ws: IncomingUpgrade) -> Result<HttpResponse, Error> {
+async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
     #[cfg(feature = "logging")]
     info!("WebSocket upgrade request received");
 
