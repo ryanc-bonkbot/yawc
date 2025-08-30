@@ -16,6 +16,7 @@
 //!
 //! - `axum`: Enables WebSocket support for the axum web framework through an extractor. Allows handling
 //!   WebSocket connections in axum route handlers.
+//! - `actix`: Enables WebSocket support for the actix-web framework through an extractor.
 //!
 //! - `zlib`: Enables advanced compression options using zlib, including window size control. This allows
 //!   fine-tuning of the compression level and memory usage through `client_max_window_bits` and
@@ -99,6 +100,9 @@
 //! - Efficient handling of fragmented messages
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(all(feature = "axum", feature = "actix"))]
+compile_error!("features `axum` and `actix` cannot be enabled together");
 
 #[doc(hidden)]
 #[cfg(target_arch = "wasm32")]

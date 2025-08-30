@@ -23,8 +23,22 @@ use std::{
     task::{ready, Context, Poll},
 };
 
+#[cfg(feature = "actix")]
+use actix_web::http::header as aw_header;
+#[cfg(feature = "actix")]
+use actix_web::{
+    dev::Payload, error::ErrorBadRequest, http::StatusCode as ActixStatusCode,
+    HttpRequest as ActixHttpRequest, HttpResponse as ActixHttpResponse,
+};
 use bytes::BytesMut;
+#[cfg(feature = "actix")]
+use futures::{
+    future::{ready, Ready},
+    Sink, Stream,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
+#[cfg(feature = "actix")]
+use tokio::sync::mpsc;
 
 use close::CloseCode;
 use codec::Codec;
@@ -460,6 +474,108 @@ where
     }
 }
 
+#[cfg_attr(docsrs, doc(cfg(feature = "actix")))]
+#[cfg(feature = "actix")]
+pub struct IncomingUpgrade {
+    key: String,
+    payload: Payload,
+    extensions: Option<WebSocketExtensions>,
+}
+
+#[cfg_attr(docsrs, doc(cfg(feature = "actix")))]
+#[cfg(feature = "actix")]
+impl IncomingUpgrade {
+    pub fn upgrade(self, options: Options) -> Result<(ActixHttpResponse, WebSocket)> {
+        let mut builder = ActixHttpResponse::build(ActixStatusCode::SWITCHING_PROTOCOLS);
+        builder.insert_header((aw_header::CONNECTION, "upgrade"));
+        builder.insert_header((aw_header::UPGRADE, "websocket"));
+        builder.insert_header((aw_header::SEC_WEBSOCKET_ACCEPT, self.key.clone()));
+
+        let (ext_hdr, extensions) = match (self.extensions, options.compression.as_ref()) {
+            (Some(client), Some(server)) => {
+                let offer = server.merge(&client);
+                (Some(offer.to_string()), Some(offer))
+            }
+            _ => (None, None),
+        };
+        if let Some(ext) = ext_hdr {
+            builder.insert_header((aw_header::SEC_WEBSOCKET_EXTENSIONS, ext));
+        }
+
+        let (tx, rx) = mpsc::channel(32);
+        let body = actix_web::body::BodyStream::new(ActixBodyStream { rx });
+        let response = builder.body(body);
+
+        let reader_stream = self
+            .payload
+            .map(|res| res.map_err(|e| io::Error::new(io::ErrorKind::Other, e)));
+        let reader: Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>> =
+            Box::pin(reader_stream);
+        let io = ActixIo {
+            reader: tokio_util::io::StreamReader::new(reader),
+            writer: tokio_util::sync::PollSender::new(tx),
+        };
+
+        let max_read_buffer = options.max_read_buffer.unwrap_or(
+            options
+                .max_payload_read
+                .map(|p| p * 2)
+                .unwrap_or(MAX_READ_BUFFER),
+        );
+
+        let ws = WebSocket::new(
+            Role::Server,
+            HttpStream::Actix(io),
+            Negotitation {
+                extensions,
+                compression_level: options.compression.as_ref().map(|c| c.level),
+                max_payload_read: options.max_payload_read.unwrap_or(MAX_PAYLOAD_READ),
+                max_read_buffer,
+                utf8: options.check_utf8,
+            },
+        );
+
+        Ok((response, ws))
+    }
+}
+
+#[cfg(feature = "actix")]
+impl actix_web::FromRequest for IncomingUpgrade {
+    type Error = actix_web::Error;
+    type Future = Ready<std::result::Result<Self, Self::Error>>;
+
+    fn from_request(req: &ActixHttpRequest, payload: &mut Payload) -> Self::Future {
+        let key = match req.headers().get(aw_header::SEC_WEBSOCKET_KEY) {
+            Some(v) => v.clone(),
+            None => return ready(Err(ErrorBadRequest("Missing Sec-WebSocket-Key"))),
+        };
+
+        if req
+            .headers()
+            .get(aw_header::SEC_WEBSOCKET_VERSION)
+            .map(|v| v != "13")
+            .unwrap_or(true)
+        {
+            return ready(Err(ErrorBadRequest("Invalid WebSocket version")));
+        }
+
+        let extensions = req
+            .headers()
+            .get(aw_header::SEC_WEBSOCKET_EXTENSIONS)
+            .and_then(|h| h.to_str().ok())
+            .map(WebSocketExtensions::from_str)
+            .and_then(std::result::Result::ok);
+
+        let payload = payload.take();
+        let key = sec_websocket_protocol(key.as_bytes());
+        ready(Ok(Self {
+            key,
+            payload,
+            extensions,
+        }))
+    }
+}
+
 fn sec_websocket_protocol(key: &[u8]) -> String {
     use base64::prelude::*;
     let mut sha1 = Sha1::new();
@@ -638,6 +754,93 @@ impl WakeProxy {
     }
 }
 
+#[cfg(feature = "actix")]
+pub struct ActixIo {
+    reader: tokio_util::io::StreamReader<
+        Pin<Box<dyn Stream<Item = std::result::Result<Bytes, io::Error>>>>,
+        Bytes,
+    >,
+    writer: tokio_util::sync::PollSender<Bytes>,
+}
+
+#[cfg(feature = "actix")]
+impl AsyncRead for ActixIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.reader).poll_read(cx, buf)
+    }
+}
+
+#[cfg(feature = "actix")]
+impl AsyncWrite for ActixIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let mut writer = Pin::new(&mut this.writer);
+        match writer.as_mut().poll_ready(cx) {
+            Poll::Ready(Ok(())) => {
+                let len = buf.len();
+                if writer
+                    .as_mut()
+                    .start_send(Bytes::copy_from_slice(buf))
+                    .is_err()
+                {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "channel closed",
+                    )));
+                }
+                Poll::Ready(Ok(len))
+            }
+            Poll::Ready(Err(_)) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "channel closed",
+            ))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.writer)
+            .poll_flush(cx)
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "channel closed"))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.writer)
+            .poll_close(cx)
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "channel closed"))
+    }
+}
+
+#[cfg(feature = "actix")]
+struct ActixBodyStream {
+    rx: mpsc::Receiver<Bytes>,
+}
+
+#[cfg(feature = "actix")]
+impl Stream for ActixBodyStream {
+    type Item = std::result::Result<Bytes, actix_web::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.rx).poll_recv(cx) {
+            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(bytes))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
 /// An enum representing the underlying WebSocket stream types based on the enabled features.
 ///
 /// This enum allows the WebSocket implementation to work with different HTTP client libraries:
@@ -648,6 +851,9 @@ pub enum HttpStream {
     Reqwest(reqwest::Upgraded),
     /// The hyper-based WebSocket stream, available when the `hyper` feature is enabled
     Hyper(TokioIo<Upgraded>),
+    /// The actix-web based WebSocket stream, available when the `actix` feature is enabled
+    #[cfg(feature = "actix")]
+    Actix(ActixIo),
 }
 
 /// Implements conversion from hyper's `TokioIo<Upgraded>` to `WebSocketStream`
@@ -676,6 +882,8 @@ impl AsyncRead for HttpStream {
             #[cfg(feature = "reqwest")]
             Self::Reqwest(stream) => pin!(stream).poll_read(cx, buf),
             Self::Hyper(stream) => pin!(stream).poll_read(cx, buf),
+            #[cfg(feature = "actix")]
+            Self::Actix(stream) => pin!(stream).poll_read(cx, buf),
         }
     }
 }
@@ -692,6 +900,8 @@ impl AsyncWrite for HttpStream {
             #[cfg(feature = "reqwest")]
             Self::Reqwest(stream) => pin!(stream).poll_write(cx, buf),
             Self::Hyper(stream) => pin!(stream).poll_write(cx, buf),
+            #[cfg(feature = "actix")]
+            Self::Actix(stream) => pin!(stream).poll_write(cx, buf),
         }
     }
 
@@ -704,6 +914,8 @@ impl AsyncWrite for HttpStream {
             #[cfg(feature = "reqwest")]
             Self::Reqwest(stream) => pin!(stream).poll_flush(cx),
             Self::Hyper(stream) => pin!(stream).poll_flush(cx),
+            #[cfg(feature = "actix")]
+            Self::Actix(stream) => pin!(stream).poll_flush(cx),
         }
     }
 
@@ -716,6 +928,8 @@ impl AsyncWrite for HttpStream {
             #[cfg(feature = "reqwest")]
             Self::Reqwest(stream) => pin!(stream).poll_shutdown(cx),
             Self::Hyper(stream) => pin!(stream).poll_shutdown(cx),
+            #[cfg(feature = "actix")]
+            Self::Actix(stream) => pin!(stream).poll_shutdown(cx),
         }
     }
 }
