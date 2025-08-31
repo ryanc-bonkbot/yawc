@@ -2548,42 +2548,78 @@ impl WebSocket {
     /// - `Poll::Ready(Ok(Frame))`: Successfully received and processed frame
     /// - `Poll::Ready(Err(WebSocketError))`: Protocol violation or other error
     /// - `Poll::Pending`: More data needed for complete frame
+    fn poll_process_sender_messages(&mut self) {
+        if let Some(receiver) = &mut self.sender_receiver {
+            // Process all available sender messages without blocking
+            while let Ok(sender_msg) = receiver.try_recv() {
+                // Convert sender message to frame and queue it
+                let frame = match sender_msg {
+                    SenderMessage::Text(text) => FrameView::text(text.into_bytes()),
+                    SenderMessage::Binary(data) => FrameView::binary(data),
+                    SenderMessage::Frame(frame) => frame,
+                    SenderMessage::Close(close_data) => {
+                        if let Some((code, reason)) = close_data {
+                            FrameView::close(code, reason)
+                        } else {
+                            FrameView::close(close::CloseCode::Normal, "")
+                        }
+                    }
+                    SenderMessage::Ping(data) => FrameView::ping(data),
+                    SenderMessage::Pong(data) => FrameView::pong(data),
+                };
+
+                // Queue the frame for sending instead of sending immediately
+                self.obligated_sends.push_back(frame);
+                self.flush_sends = true;
+            }
+
+            // Check if all senders have been dropped
+            if receiver.is_closed() && receiver.is_empty() {
+                self.sender_receiver = None;
+                self.sender_tx = None;
+            }
+        }
+    }
+
+    /// Polls for the next frame in the WebSocket stream and handles protocol-level concerns.
+    ///
+    /// This method manages asynchronous frame retrieval and ensures proper protocol handling,
+    /// including connection cleanup, frame validation, and error responses.
+    ///
+    /// # Protocol Flow
+    /// 1. Polls underlying stream for next frame
+    /// 2. For received frames:
+    ///    - Processes and returns valid frames
+    ///    - Sends appropriate close frame for protocol violations
+    ///    - Flushes pending frames before connection closure
+    /// 3. Begins cleanup when connection is closed
+    ///
+    /// # Frame Handling
+    /// - Valid frames are processed and returned for application use
+    /// - Protocol violations trigger graceful shutdown with appropriate status code
+    /// - Control frames (ping/pong/close) receive special handling
+    /// - Fragmented messages are reassembled before delivery
+    ///
+    /// # Error Responses
+    /// - Size violations receive [`CloseCode::Size`]
+    /// - Unsupported operations receive [`CloseCode::Unsupported`]
+    /// - Protocol violations receive [`CloseCode::Protocol`]
+    /// - Other errors receive [`CloseCode::Error`]
+    ///
+    /// # Parameters
+    /// - `cx`: Task context for managing asynchronous polling
+    ///
+    /// # Returns
+    /// - `Poll::Ready(Ok(Frame))`: Successfully received and processed frame
+    /// - `Poll::Ready(Err(WebSocketError))`: Protocol violation or other error
+    /// - `Poll::Pending`: More data needed for complete frame
     pub fn poll_next_frame(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameView>> {
         let wake_proxy = Arc::clone(&self.wake_proxy);
         wake_proxy.set_waker(ContextKind::Read, cx.waker());
 
         loop {
             // First, check for messages from cloned senders and queue them for sending
-            if let Some(receiver) = &mut self.sender_receiver {
-                // Process all available sender messages without blocking
-                while let Ok(sender_msg) = receiver.try_recv() {
-                    // Convert sender message to frame and queue it
-                    let frame = match sender_msg {
-                        SenderMessage::Text(text) => FrameView::text(text.into_bytes()),
-                        SenderMessage::Binary(data) => FrameView::binary(data),
-                        SenderMessage::Frame(frame) => frame,
-                        SenderMessage::Close(close_data) => {
-                            if let Some((code, reason)) = close_data {
-                                FrameView::close(code, reason)
-                            } else {
-                                FrameView::close(close::CloseCode::Normal, "")
-                            }
-                        }
-                        SenderMessage::Ping(data) => FrameView::ping(data),
-                        SenderMessage::Pong(data) => FrameView::pong(data),
-                    };
-
-                    // Queue the frame for sending instead of sending immediately
-                    self.obligated_sends.push_back(frame);
-                    self.flush_sends = true;
-                }
-
-                // Check if all senders have been dropped
-                if receiver.is_closed() && receiver.is_empty() {
-                    self.sender_receiver = None;
-                    self.sender_tx = None;
-                }
-            }
+            self.poll_process_sender_messages();
 
             // Handle any queued frames from senders first
             if self.flush_sends && !self.obligated_sends.is_empty() {
@@ -2771,7 +2807,7 @@ impl WebSocket {
 
         if self.flush_sends {
             ready!(self.write_half.poll_flush(&mut self.stream, cx))?;
-            self.flush_sends = true;
+            self.flush_sends = false;
         }
 
         Poll::Ready(Ok(()))
