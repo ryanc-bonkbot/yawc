@@ -1898,6 +1898,8 @@ pub struct WebSocket {
     check_utf8: bool,
     /// Receiver for messages from cloned senders.
     sender_receiver: Option<tokio::sync::mpsc::UnboundedReceiver<SenderMessage>>,
+    /// Shared sender for cloned senders.
+    sender_tx: Option<tokio::sync::mpsc::UnboundedSender<SenderMessage>>,
     /// Shared closed state for cloned senders.
     sender_closed: Arc<AtomicBool>,
 }
@@ -1950,8 +1952,8 @@ impl WebSocket {
     /// Creates a cloneable sender handle for this WebSocket connection.
     ///
     /// The sender handle allows you to send messages to the WebSocket from multiple
-    /// tasks or parts of your application. Each call to this method creates a new
-    /// channel and returns a sender that can be cloned as needed.
+    /// tasks or parts of your application. If a sender has already been created,
+    /// this method returns a clone of the existing sender to maintain consistency.
     ///
     /// # Returns
     /// A `WebSocketSender` that can be cloned and used to send messages.
@@ -1975,15 +1977,24 @@ impl WebSocket {
     /// }
     /// ```
     pub fn sender(&mut self) -> WebSocketSender {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let closed = Arc::new(AtomicBool::new(false));
+        // If we already have a sender, return a clone to maintain consistency
+        if let Some(sender_tx) = &self.sender_tx {
+            WebSocketSender {
+                sender: sender_tx.clone(),
+                is_closed: self.sender_closed.clone(),
+            }
+        } else {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let closed = Arc::new(AtomicBool::new(false));
 
-        self.sender_receiver = Some(rx);
-        self.sender_closed = closed.clone();
+            self.sender_receiver = Some(rx);
+            self.sender_tx = Some(tx.clone());
+            self.sender_closed = closed.clone();
 
-        WebSocketSender {
-            sender: tx,
-            is_closed: closed,
+            WebSocketSender {
+                sender: tx,
+                is_closed: closed,
+            }
         }
     }
 
@@ -2542,44 +2553,49 @@ impl WebSocket {
         wake_proxy.set_waker(ContextKind::Read, cx.waker());
 
         loop {
-            // First, check for messages from cloned senders
+            // First, check for messages from cloned senders and queue them for sending
             if let Some(receiver) = &mut self.sender_receiver {
-                match receiver.try_recv() {
-                    Ok(sender_msg) => {
-                        // Convert sender message to frame and send it
-                        let frame = match sender_msg {
-                            SenderMessage::Text(text) => FrameView::text(text.into_bytes()),
-                            SenderMessage::Binary(data) => FrameView::binary(data),
-                            SenderMessage::Frame(frame) => frame,
-                            SenderMessage::Close(close_data) => {
-                                if let Some((code, reason)) = close_data {
-                                    FrameView::close(code, reason)
-                                } else {
-                                    FrameView::close(close::CloseCode::Normal, "")
-                                }
+                // Process all available sender messages without blocking
+                while let Ok(sender_msg) = receiver.try_recv() {
+                    // Convert sender message to frame and queue it
+                    let frame = match sender_msg {
+                        SenderMessage::Text(text) => FrameView::text(text.into_bytes()),
+                        SenderMessage::Binary(data) => FrameView::binary(data),
+                        SenderMessage::Frame(frame) => frame,
+                        SenderMessage::Close(close_data) => {
+                            if let Some((code, reason)) = close_data {
+                                FrameView::close(code, reason)
+                            } else {
+                                FrameView::close(close::CloseCode::Normal, "")
                             }
-                            SenderMessage::Ping(data) => FrameView::ping(data),
-                            SenderMessage::Pong(data) => FrameView::pong(data),
-                        };
-
-                        // Send the frame immediately
-                        if let Err(err) = self.start_send_unpin(frame) {
-                            return Poll::Ready(Err(err));
                         }
+                        SenderMessage::Ping(data) => FrameView::ping(data),
+                        SenderMessage::Pong(data) => FrameView::pong(data),
+                    };
 
-                        // Try to flush immediately
-                        match self.poll_flush_unpin(cx) {
-                            Poll::Ready(Ok(())) => continue,
-                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                            Poll::Pending => {} // Continue with normal frame reading
-                        }
+                    // Queue the frame for sending instead of sending immediately
+                    self.obligated_sends.push_back(frame);
+                    self.flush_sends = true;
+                }
+
+                // Check if all senders have been dropped
+                if receiver.is_closed() && receiver.is_empty() {
+                    self.sender_receiver = None;
+                    self.sender_tx = None;
+                }
+            }
+
+            // Handle any queued frames from senders first
+            if self.flush_sends && !self.obligated_sends.is_empty() {
+                match wake_proxy.with_context(|cx| self.poll_flush_obligated(cx)) {
+                    Poll::Ready(Ok(())) => {
+                        // Frames sent successfully, continue
+                        self.flush_sends = false;
                     }
-                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                        // No sender messages, continue with normal frame reading
-                    }
-                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                        // All senders dropped, clear the receiver
-                        self.sender_receiver = None;
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                    Poll::Pending => {
+                        // Still sending, don't block on reading new frames
+                        return Poll::Pending;
                     }
                 }
             }
@@ -2676,6 +2692,7 @@ impl WebSocket {
             flush_sends: false,
             check_utf8: opts.utf8,
             sender_receiver: None,
+            sender_tx: None,
             sender_closed: Arc::new(AtomicBool::new(false)),
         }
     }

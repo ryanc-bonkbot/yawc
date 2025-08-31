@@ -166,41 +166,12 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
         // Create a cloneable sender for background tasks
         let sender = socket.sender();
 
-        // Clone the sender for a background heartbeat task
-        let heartbeat_sender = sender.clone();
-        let heartbeat_task = actix_web::rt::spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(30));
-            loop {
-                interval.tick().await;
-                if heartbeat_sender.send_text("heartbeat").is_err() {
-                    #[cfg(feature = "logging")]
-                    debug!("Heartbeat sender disconnected, stopping heartbeat task");
-                    break;
-                }
-                #[cfg(feature = "logging")]
-                debug!("Sent heartbeat message via cloned sender");
-            }
-        });
+        // Create a simple example of using the cloned sender
+        // We'll just demonstrate it can be used from another context without background loops
+        let cloned_sender = sender.clone();
 
-        // Clone the sender for another background task (stats)
-        let stats_sender = sender.clone();
+        // Frame counter for demonstration
         let mut frame_count = 0u64;
-        let stats_task = actix_web::rt::spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
-            let mut total_frames = 0u64;
-            loop {
-                interval.tick().await;
-                total_frames += 100; // Simulate frame counting
-                let stats_msg = format!("Stats: {} frames processed", total_frames);
-                if stats_sender.send_text(stats_msg).is_err() {
-                    #[cfg(feature = "logging")]
-                    debug!("Stats sender disconnected, stopping stats task");
-                    break;
-                }
-                #[cfg(feature = "logging")]
-                debug!("Sent stats update via cloned sender");
-            }
-        });
 
         // Main message handling loop
         while let Some(frame) = socket.next().await {
@@ -219,13 +190,23 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
                     #[cfg(feature = "logging")]
                     debug!("Processing text frame, echoing back with compression");
 
-                    // Echo using the original sender (demonstrating both approaches work)
-                    if let Err(e) = sender
-                        .send_text(std::str::from_utf8(&frame.payload).unwrap_or("invalid utf8"))
-                    {
+                    let text = std::str::from_utf8(&frame.payload).unwrap_or("invalid utf8");
+
+                    // Echo using the original sender
+                    if let Err(e) = sender.send_text(text) {
                         #[cfg(feature = "logging")]
                         error!("Failed to send text frame via sender: {:?}", e);
                         break;
+                    }
+
+                    // Also demonstrate using the cloned sender for the first few frames
+                    if frame_count <= 3 {
+                        if let Err(e) =
+                            cloned_sender.send_text(format!("Echo from cloned sender: {}", text))
+                        {
+                            #[cfg(feature = "logging")]
+                            error!("Failed to send via cloned sender: {:?}", e);
+                        }
                     }
                 }
                 OpCode::Binary => {
@@ -264,10 +245,6 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
             "WebSocket connection closed, processed {} frames total",
             frame_count
         );
-
-        // Clean up background tasks
-        heartbeat_task.abort();
-        stats_task.abort();
     });
 
     Ok(response)
