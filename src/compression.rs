@@ -304,13 +304,10 @@ struct Deflate {
     compress: flate2::Compress,
 }
 
-// SAFETY: The flate2::Compress uses the miniz_oxide pure Rust backend by default.
-// The underlying CompressorOxide type is Send, and the flate2 library itself
-// implements unsafe Send for its C backend types. The compression context is
-// completely isolated per WebSocket instance with no shared mutable state.
-// Each WebSocket has its own compression context that is never shared between threads.
-// This is safe because the compression state is owned by a single WebSocket instance.
-unsafe impl Send for Deflate {}
+// Deflate automatically implements Send because flate2::Compress is Send.
+// The flate2 library uses the miniz_oxide pure Rust backend by default,
+// and the underlying CompressorOxide type is Send. Even with C backends,
+// flate2 implements Send appropriately. No manual implementation needed!
 
 impl Deflate {
     /// Creates a new `Deflate` compressor with the specified compression level.
@@ -631,13 +628,10 @@ struct Inflate {
     decompress: flate2::Decompress,
 }
 
-// SAFETY: The flate2::Decompress uses the miniz_oxide pure Rust backend by default.
-// The underlying InflateState type is Send, and the flate2 library itself
-// implements unsafe Send for its C backend types. The decompression context is
-// completely isolated per WebSocket instance with no shared mutable state.
-// Each WebSocket has its own decompression context that is never shared between threads.
-// This is safe because the decompression state is owned by a single WebSocket instance.
-unsafe impl Send for Inflate {}
+// Inflate automatically implements Send because flate2::Decompress is Send.
+// The flate2 library uses the miniz_oxide pure Rust backend by default,
+// and the underlying InflateState type is Send. Even with C backends,
+// flate2 implements Send appropriately. No manual implementation needed!
 
 impl Default for Inflate {
     /// Creates a new `Inflate` instance with a default buffer size and decompressor.
@@ -1350,5 +1344,39 @@ mod tests {
         }
 
         println!("Stress test completed successfully - no compression issues detected");
+    }
+
+    #[test]
+    fn test_send_safety() {
+        // This test verifies that flate2 types are automatically Send
+        // and that our wrapper types inherit this property correctly
+        fn assert_send<T: Send>() {}
+
+        assert_send::<flate2::Compress>();
+        assert_send::<flate2::Decompress>();
+
+        // Test that our wrapper types are Send
+        assert_send::<Deflate>();
+        assert_send::<Inflate>();
+    }
+
+    #[test]
+    fn test_can_move_compression_across_threads() {
+        use std::thread;
+
+        // Test that we can actually move these types across threads
+        let deflate = Deflate::new(crate::CompressionLevel::new(6));
+        let inflate = Inflate::default();
+
+        let handle1 = thread::spawn(move || {
+            drop(deflate);
+        });
+
+        let handle2 = thread::spawn(move || {
+            drop(inflate);
+        });
+
+        handle1.join().unwrap();
+        handle2.join().unwrap();
     }
 }
