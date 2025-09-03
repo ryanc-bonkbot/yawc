@@ -95,12 +95,10 @@ pub async fn main() -> yawc::Result<()> {
         Ok(())
     }
 
-    println!("✅ WebSocketSender API is ready for NATS integration!");
     println!("✅ Multiple cloned senders can be created from a single WebSocket");
     println!("✅ Each sender can send messages independently");
     println!("✅ Senders can send ping/pong frames for keep-alive");
     println!("✅ Senders can close the connection gracefully with .close()");
-    println!("✅ This replaces the need for actix-ws::Session cloning");
 
     // Demonstrate the close functionality
     // (This would normally be used with a real WebSocket connection)
