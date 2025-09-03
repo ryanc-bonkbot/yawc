@@ -628,11 +628,6 @@ struct Inflate {
     decompress: flate2::Decompress,
 }
 
-// Inflate automatically implements Send because flate2::Decompress is Send.
-// The flate2 library uses the miniz_oxide pure Rust backend by default,
-// and the underlying InflateState type is Send. Even with C backends,
-// flate2 implements Send appropriately. No manual implementation needed!
-
 impl Default for Inflate {
     /// Creates a new `Inflate` instance with a default buffer size and decompressor.
     fn default() -> Self {
