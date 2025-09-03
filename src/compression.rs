@@ -1,7 +1,41 @@
+//! WebSocket compression implementation using the permessage-deflate extension.
+//!
+//! This module provides compression and decompression functionality for WebSocket messages
+//! according to RFC 7692. It supports both contextual compression (where compression state
+//! is maintained across frames) and no-context-takeover mode.
+//!
+//! # Compression Metrics
+//!
+//! When the `compression-metrics` feature is enabled, this module will log detailed compression
+//! and decompression metrics at the info level, including:
+//!
+//! - **Compression**: Original size, compressed size, and compression ratio
+//! - **Decompression**: Compressed size, decompressed size, and expansion ratio
+//!
+//! To enable metrics logging:
+//! ```toml
+//! [dependencies]
+//! yawc = { version = "0.2", features = ["compression-metrics"] }
+//! ```
+//!
+//! Then set your log level to info:
+//! ```bash
+//! RUST_LOG=info cargo run
+//! ```
+//!
+//! Example log output:
+//! ```text
+//! [INFO] WebSocket compression: 1024 bytes -> 256 bytes (25.0% of original)
+//! [INFO] WebSocket decompression: 256 bytes -> 1024 bytes (4.0x expansion)
+//! ```
+
 use std::io;
 
 use bytes::{BufMut, BytesMut};
 use flate2::{CompressError, DecompressError, Status};
+
+#[cfg(feature = "compression-metrics")]
+use log::info;
 
 use nom::{
     bytes::complete::{tag, take_while1},
@@ -286,10 +320,28 @@ impl Compressor {
     /// # Returns
     /// A `BytesMut` containing the compressed data, or an `io::Error` if compression fails.
     pub fn compress(&mut self, input: &[u8]) -> io::Result<BytesMut> {
-        match &mut self.compressor_type {
+        let result = match &mut self.compressor_type {
             CompressorType::Contextual(compressor) => compressor.compress(input),
             CompressorType::NoContextTakeover(compressor) => compressor.compress_no_context(input),
+        };
+
+        #[cfg(feature = "compression-metrics")]
+        if let Ok(ref compressed_data) = result {
+            let uncompressed_size = input.len();
+            let compressed_size = compressed_data.len();
+            let compression_ratio = if uncompressed_size > 0 {
+                (compressed_size as f64 / uncompressed_size as f64) * 100.0
+            } else {
+                0.0
+            };
+
+            info!(
+                "WebSocket compression: {} bytes -> {} bytes ({:.1}% of original)",
+                uncompressed_size, compressed_size, compression_ratio
+            );
         }
+
+        result
     }
 }
 
@@ -607,14 +659,32 @@ impl Decompressor {
     /// * `Err(io::Error)` - Decompression failed due to invalid/corrupt data
     ///
     pub fn decompress(&mut self, input: &[u8], stream_end: bool) -> io::Result<Option<BytesMut>> {
-        match &mut self.decompressor_type {
+        let result = match &mut self.decompressor_type {
             DecompressorType::Contextual(decompressor) => {
                 decompressor.decompress(input, stream_end)
             }
             DecompressorType::NoContextTakeover(decompressor) => {
                 decompressor.decompress_no_context(input, stream_end)
             }
+        };
+
+        #[cfg(feature = "compression-metrics")]
+        if let Ok(Some(ref decompressed_data)) = result {
+            let compressed_size = input.len();
+            let decompressed_size = decompressed_data.len();
+            let expansion_ratio = if compressed_size > 0 {
+                decompressed_size as f64 / compressed_size as f64
+            } else {
+                0.0
+            };
+
+            info!(
+                "WebSocket decompression: {} bytes -> {} bytes ({:.1}x expansion)",
+                compressed_size, decompressed_size, expansion_ratio
+            );
         }
+
+        result
     }
 }
 
@@ -1373,5 +1443,32 @@ mod tests {
 
         handle1.join().unwrap();
         handle2.join().unwrap();
+    }
+
+    #[cfg(feature = "compression-metrics")]
+    #[test]
+    fn test_compression_metrics_logging() {
+        // This test verifies that compression metrics compile and work correctly
+        // We can't easily test the actual logging output without a complex setup,
+        // but we can verify the code paths compile and run without errors
+
+        let mut compressor = Compressor::new(Compression::default());
+        let mut decompressor = Decompressor::new();
+
+        let test_data = b"This is some test data that should compress well because it has repetition. This is some test data that should compress well.";
+
+        // Test compression with metrics
+        let compressed = compressor
+            .compress(test_data)
+            .expect("Compression should succeed");
+        assert!(!compressed.is_empty());
+        assert!(compressed.len() < test_data.len()); // Should compress
+
+        // Test decompression with metrics
+        let decompressed = decompressor
+            .decompress(&compressed, true)
+            .expect("Decompression should succeed");
+        assert!(decompressed.is_some());
+        assert_eq!(decompressed.unwrap().as_ref(), test_data);
     }
 }

@@ -24,6 +24,10 @@
 //! - `logging`: Enables debug logging for connection negotiation and frame processing using the `log` crate.
 //!   Useful for debugging WebSocket connections.
 //!
+//! - `compression-metrics`: Enables detailed compression metrics logging. When enabled, info-level logs
+//!   will show the uncompressed and compressed wire size of each payload, along with compression ratios.
+//!   Requires the `logging` feature. Useful for monitoring compression performance in production.
+//!
 //! - `json`: Enables serialization of JSON data. Useful for handling JSON payloads in WebSocket messages.
 //!
 //! ## Usage Example
@@ -111,7 +115,7 @@ mod wasm;
 mod native;
 
 #[cfg(not(target_arch = "wasm32"))]
-mod compression;
+pub mod compression;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod close;

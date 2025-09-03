@@ -37,6 +37,7 @@ reqwest = ["dep:reqwest"]
 axum = ["axum-core", "http"]
 actix = ["dep:actix-web"]
 json = ["serde_json", "serde"]
+compression-metrics = ["logging"]
 rustls-ring = ["tokio-rustls/ring"]
 rustls-aws-lc-rs = ["tokio-rustls/aws-lc-rs"]
 
@@ -55,6 +56,11 @@ required-features = ["axum", "reqwest", "json"]
 name = "actix"
 path = "examples/actix.rs"
 required-features = ["actix", "logging"]
+
+[[example]]
+name = "compression_metrics"
+path = "examples/compression_metrics.rs"
+required-features = ["compression-metrics"]
 
 # ==============================================================================
 # Common dependencies (shared across all targets)
@@ -131,6 +137,7 @@ flate2 = "1"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 anyhow = "1"
 axum = "0.8"
+env_logger = "0.11"
 hyper = { version = "1.6", features = ["http1", "server", "client"] }
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = [

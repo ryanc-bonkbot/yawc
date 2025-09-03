@@ -198,6 +198,29 @@ let options = Options::default()
     .with_client_max_window_bits(11);  // Control compression window (requires zlib feature)
 ```
 
+### Compression Metrics
+
+Monitor compression performance in real-time with detailed metrics logging:
+
+```toml
+[dependencies]
+yawc = { version = "0.2", features = ["compression-metrics"] }
+```
+
+When enabled, info-level logs will show compression statistics for each payload:
+
+```text
+[INFO] WebSocket compression: 1024 bytes -> 256 bytes (25.0% of original)
+[INFO] WebSocket decompression: 256 bytes -> 1024 bytes (4.0x expansion)
+```
+
+Enable logging with:
+```bash
+RUST_LOG=info cargo run
+```
+
+This feature is invaluable for optimizing compression settings and monitoring bandwidth usage in production environments.
+
 ### Split Streams
 
 Split the WebSocket for independent reading and writing:
