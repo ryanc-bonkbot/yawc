@@ -32,12 +32,13 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = ["rustls-ring"] # Enabled the ring crypto provider by default to not have any breaking changes
 zlib = ["flate2/any_zlib", "flate2/zlib-rs"]
 logging = ["log"]
+tracing = ["dep:tracing"]
 simd = ["simdutf8"]
 reqwest = ["dep:reqwest"]
 axum = ["axum-core", "http"]
 actix = ["dep:actix-web"]
 json = ["serde_json", "serde"]
-compression-metrics = ["logging"]
+compression-metrics = []
 rustls-ring = ["tokio-rustls/ring"]
 rustls-aws-lc-rs = ["tokio-rustls/aws-lc-rs"]
 
@@ -61,6 +62,11 @@ required-features = ["actix", "logging"]
 name = "compression_metrics"
 path = "examples/compression_metrics.rs"
 required-features = ["compression-metrics"]
+
+[[example]]
+name = "compression_metrics_tracing"
+path = "examples/compression_metrics_tracing.rs"
+required-features = ["compression-metrics", "tracing"]
 
 # ==============================================================================
 # Common dependencies (shared across all targets)
@@ -123,6 +129,7 @@ pin-project = "1"
 
 # Optional dependencies
 log = { version = "0.4", optional = true }
+tracing = { version = "0.1", optional = true }
 simdutf8 = { version = "0.1", optional = true }
 serde = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
@@ -149,4 +156,6 @@ serde_json = "1"
 simple_logger = "5"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
 webpki-roots = "1"

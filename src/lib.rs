@@ -24,9 +24,13 @@
 //! - `logging`: Enables debug logging for connection negotiation and frame processing using the `log` crate.
 //!   Useful for debugging WebSocket connections.
 //!
+//! - `tracing`: Enables structured logging using the `tracing` crate instead of `log`. Provides better
+//!   observability with spans, fields, and hierarchical logging. Compatible with tokio-console and
+//!   other tracing-ecosystem tools.
+//!
 //! - `compression-metrics`: Enables detailed compression metrics logging. When enabled, info-level logs
 //!   will show the uncompressed and compressed wire size of each payload, along with compression ratios.
-//!   Requires the `logging` feature. Useful for monitoring compression performance in production.
+//!   Works with either `logging` or `tracing` features. Useful for monitoring compression performance.
 //!
 //! - `json`: Enables serialization of JSON data. Useful for handling JSON payloads in WebSocket messages.
 //!

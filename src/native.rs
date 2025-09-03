@@ -51,6 +51,12 @@ use tokio_rustls::rustls::{self, pki_types::TrustAnchor};
 use tokio_util::codec::Framed;
 use url::Url;
 
+// Conditional logging/tracing imports
+#[cfg(all(feature = "logging", not(feature = "tracing")))]
+use log::{debug, error};
+#[cfg(all(feature = "logging", feature = "tracing"))]
+use tracing::{debug, error};
+
 pub use frame::{Frame, FrameView, OpCode};
 
 /// The maximum allowed payload size for reading, set to 1 MiB.
@@ -130,11 +136,10 @@ impl Negotitation {
         let config = self.extensions.as_ref()?;
 
         #[cfg(feature = "logging")]
-        log::debug!(
+        debug!(
             "Established decompressor for {role} with settings \
             client_no_context_takeover={} server_no_context_takeover={}",
-            config.client_no_context_takeover,
-            config.client_no_context_takeover
+            config.client_no_context_takeover, config.client_no_context_takeover
         );
 
         // configure the decompressor using the assigned role and preferred flags.
@@ -175,11 +180,10 @@ impl Negotitation {
         let config = self.extensions.as_ref()?;
 
         #[cfg(feature = "logging")]
-        log::debug!(
+        debug!(
             "Established compressor for {role} with settings \
             client_no_context_takeover={} server_no_context_takeover={}",
-            config.client_no_context_takeover,
-            config.client_no_context_takeover
+            config.client_no_context_takeover, config.client_no_context_takeover
         );
 
         let level = self.compression_level.unwrap();
@@ -2156,7 +2160,7 @@ impl WebSocket {
         tokio::spawn(async move {
             if let Err(_err) = conn.with_upgrades().await {
                 #[cfg(feature = "logging")]
-                log::error!("upgrading connection: {:?}", _err);
+                error!("upgrading connection: {:?}", _err);
             }
         });
 

@@ -203,23 +203,62 @@ let options = Options::default()
 Monitor compression performance in real-time with detailed metrics logging:
 
 ```toml
+# Using standard logging
 [dependencies]
-yawc = { version = "0.2", features = ["compression-metrics"] }
+yawc = { version = "0.2", features = ["compression-metrics", "logging"] }
+
+# Using structured tracing (recommended)
+[dependencies]  
+yawc = { version = "0.2", features = ["compression-metrics", "tracing"] }
 ```
 
 When enabled, info-level logs will show compression statistics for each payload:
 
 ```text
+# Standard logging format:
 [INFO] WebSocket compression: 1024 bytes -> 256 bytes (25.0% of original)
 [INFO] WebSocket decompression: 256 bytes -> 1024 bytes (4.0x expansion)
+
+# Tracing format (with timestamps and structured data):
+2025-09-03T14:42:20.828944Z  INFO yawc::compression: WebSocket compression: 1024 bytes -> 256 bytes (25.0% of original)
 ```
 
-Enable logging with:
+Enable with standard logging:
 ```bash
 RUST_LOG=info cargo run
 ```
 
+Or initialize tracing in your code:
+```rust
+tracing_subscriber::fmt::init();
+```
+
 This feature is invaluable for optimizing compression settings and monitoring bandwidth usage in production environments.
+
+### Structured Logging with Tracing
+
+For better observability, use the tracing feature instead of standard logging:
+
+```toml
+[dependencies]
+yawc = { version = "0.2", features = ["tracing"] }
+```
+
+Tracing provides:
+- **Structured logging** with fields and spans
+- **Better performance** for high-throughput applications  
+- **Integration** with tokio-console, Jaeger, and other observability tools
+- **Hierarchical context** for complex async applications
+
+```rust
+// Initialize tracing subscriber
+tracing_subscriber::fmt::init();
+
+// WebSocket operations will emit structured logs
+let mut ws = WebSocket::connect("wss://echo.websocket.org".parse()?).await?;
+```
+
+Tracing works seamlessly with compression metrics and other logging throughout the library.
 
 ### Split Streams
 

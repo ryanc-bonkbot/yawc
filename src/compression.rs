@@ -6,27 +6,42 @@
 //!
 //! # Compression Metrics
 //!
-//! When the `compression-metrics` feature is enabled, this module will log detailed compression
-//! and decompression metrics at the info level, including:
+//! When the `compression-metrics` feature is enabled along with either `logging` or `tracing`,
+//! this module will log detailed compression and decompression metrics at the info level:
 //!
 //! - **Compression**: Original size, compressed size, and compression ratio
 //! - **Decompression**: Compressed size, decompressed size, and expansion ratio
 //!
-//! To enable metrics logging:
+//! ## Using with `log` crate:
 //! ```toml
 //! [dependencies]
-//! yawc = { version = "0.2", features = ["compression-metrics"] }
+//! yawc = { version = "0.2", features = ["compression-metrics", "logging"] }
 //! ```
 //!
-//! Then set your log level to info:
+//! ## Using with `tracing` crate:
+//! ```toml
+//! [dependencies]
+//! yawc = { version = "0.2", features = ["compression-metrics", "tracing"] }
+//! ```
+//!
+//! Set your log level to info:
 //! ```bash
+//! # For log crate
 //! RUST_LOG=info cargo run
+//!
+//! # For tracing (structured logging)
+//! cargo run  # tracing_subscriber::fmt::init() in your code
 //! ```
 //!
 //! Example log output:
 //! ```text
+//! # With log crate:
 //! [INFO] WebSocket compression: 1024 bytes -> 256 bytes (25.0% of original)
 //! [INFO] WebSocket decompression: 256 bytes -> 1024 bytes (4.0x expansion)
+//!
+//! # With tracing crate:
+//! 2025-09-03T14:42:20.828944Z  INFO yawc::compression: WebSocket compression: 1024 bytes -> 256 bytes (25.0% of original)
+//! 2025-09-03T14:42:20.829099Z  INFO yawc::compression: WebSocket decompression: 256 bytes -> 1024 bytes (4.0x expansion)
 //! ```
 
 use std::io;
@@ -34,8 +49,15 @@ use std::io;
 use bytes::{BufMut, BytesMut};
 use flate2::{CompressError, DecompressError, Status};
 
-#[cfg(feature = "compression-metrics")]
+// Conditional logging imports for compression metrics
+#[cfg(all(
+    feature = "compression-metrics",
+    feature = "logging",
+    not(feature = "tracing")
+))]
 use log::info;
+#[cfg(all(feature = "compression-metrics", feature = "tracing"))]
+use tracing::info;
 
 use nom::{
     bytes::complete::{tag, take_while1},
@@ -325,7 +347,10 @@ impl Compressor {
             CompressorType::NoContextTakeover(compressor) => compressor.compress_no_context(input),
         };
 
-        #[cfg(feature = "compression-metrics")]
+        #[cfg(all(
+            feature = "compression-metrics",
+            any(feature = "tracing", feature = "logging")
+        ))]
         if let Ok(ref compressed_data) = result {
             let uncompressed_size = input.len();
             let compressed_size = compressed_data.len();
@@ -668,7 +693,10 @@ impl Decompressor {
             }
         };
 
-        #[cfg(feature = "compression-metrics")]
+        #[cfg(all(
+            feature = "compression-metrics",
+            any(feature = "tracing", feature = "logging")
+        ))]
         if let Ok(Some(ref decompressed_data)) = result {
             let compressed_size = input.len();
             let decompressed_size = decompressed_data.len();
@@ -1445,7 +1473,10 @@ mod tests {
         handle2.join().unwrap();
     }
 
-    #[cfg(feature = "compression-metrics")]
+    #[cfg(all(
+        feature = "compression-metrics",
+        any(feature = "tracing", feature = "logging")
+    ))]
     #[test]
     fn test_compression_metrics_logging() {
         // This test verifies that compression metrics compile and work correctly
