@@ -32,5 +32,5 @@ jobs:
       - name: Autobahn|Testsuite server
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo build --verbose --release --example echo_server
+          cargo build --verbose --release --example echo_server --features="axum"
           deno run -A --unstable autobahn/server-test.js
