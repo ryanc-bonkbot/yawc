@@ -254,7 +254,7 @@ async fn ws_handler(ws: ActixIncomingUpgrade) -> Result<HttpResponse, Error> {
 async fn main() -> std::io::Result<()> {
     #[cfg(feature = "logging")]
     {
-        env_logger::init();
+        simple_logger::init().unwrap();
         info!("Starting WebSocket server with logging enabled");
     }
 

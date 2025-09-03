@@ -14,8 +14,7 @@ Yet another websocket crate. But a fast, secure, and RFC-compliant WebSocket imp
 - **Advanced Compression**: Support for permessage-deflate (RFC 7692)
 - **Zero-Copy Design**: Efficient frame processing with minimal allocations
 - **Automatic Frame Management**: Handles control frames and fragmentation
-- **Comprehensive Testing**: 55+ tests including Autobahn protocol compliance suite
-- **Production Ready**: Optimized for thousands of concurrent connections with dynamic buffering
+- **Autobahn Test Suite**: Passes all test cases for both client and server modes
 - **WebAssembly Support**: Works seamlessly in WASM environments for browser-based applications
 
 ## Which crate should I use?
@@ -134,6 +133,8 @@ These examples serve as practical reference implementations for common WebSocket
 - `axum`: Enable integration with the Axum web framework
 - `logging`: Enable debug logging for connection events
 - `zlib`: Enable advanced compression options with zlib (not recommended unless you know what you are doing)
+- `rustls-ring`: Enable the fallback rustls crypto provider based on `ring`
+- `rustls-aws-lc-rs`: Enable the fallback rustls crypto provider based on `aws-lc-rs`
 
 ### Axum Server Example
 

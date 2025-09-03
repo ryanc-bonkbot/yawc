@@ -22,7 +22,7 @@ rust-version = "1.75.0"
 [workspace]
 
 [dependencies]
-yawc = "0.2"
+yawc = { version = "0.2", path = "..", default-features = false, features = ["rustls-ring"] }
 rustyline = "14.0.0"
 clap = { version = "4.5.20", features = ["derive"] }
 anyhow = "1.0.91"
