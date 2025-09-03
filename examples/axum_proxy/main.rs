@@ -299,7 +299,7 @@ fn on_subscription(
         }
         "unsubscribe" => {
             streams.remove(&topic);
-            unsubscribe_user(&state, topic);
+            unsubscribe_user(state, topic);
         }
         _ => {}
     }
