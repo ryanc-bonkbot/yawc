@@ -814,9 +814,10 @@ impl AsyncRead for ActixIo {
         let this = self.get_mut();
         this.check_closed()?;
 
-        // If we've read all data, signal end of stream
+        // If we've read all buffered data, wait for more data
+        // Don't signal EOF unless explicitly closed
         if this.read_position >= this.payload_data.len() {
-            return Poll::Ready(Ok(()));
+            return Poll::Pending;
         }
 
         // Get the current chunk
