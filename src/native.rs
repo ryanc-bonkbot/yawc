@@ -484,76 +484,73 @@ where
 pub struct ActixIncomingUpgrade {
     key: String,
     extensions: Option<WebSocketExtensions>,
+    payload: Payload,
 }
 
 #[cfg_attr(docsrs, doc(cfg(feature = "actix")))]
 #[cfg(feature = "actix")]
 impl ActixIncomingUpgrade {
-    pub fn upgrade(self, options: Options) -> Result<(ActixHttpResponse, WebSocket)> {
-        let mut builder = ActixHttpResponse::build(ActixStatusCode::SWITCHING_PROTOCOLS);
-        builder.insert_header((aw_header::CONNECTION, "upgrade"));
-        builder.insert_header((aw_header::UPGRADE, "websocket"));
-        builder.insert_header((aw_header::SEC_WEBSOCKET_ACCEPT, self.key.clone()));
+    // pub fn upgrade(self, options: Options) -> Result<(ActixHttpResponse, WebSocket)> {
+    //     let mut builder = ActixHttpResponse::build(ActixStatusCode::SWITCHING_PROTOCOLS);
+    //     builder.insert_header((aw_header::CONNECTION, "upgrade"));
+    //     builder.insert_header((aw_header::UPGRADE, "websocket"));
+    //     builder.insert_header((aw_header::SEC_WEBSOCKET_ACCEPT, self.key.clone()));
 
-        let (ext_hdr, extensions) = match (self.extensions, options.compression.as_ref()) {
-            (Some(client), Some(server)) => {
-                let offer = server.merge(&client);
-                (Some(offer.to_string()), Some(offer))
-            }
-            _ => (None, None),
-        };
-        if let Some(ext) = ext_hdr {
-            builder.insert_header((aw_header::SEC_WEBSOCKET_EXTENSIONS, ext));
-        }
+    //     let (ext_hdr, extensions) = match (self.extensions, options.compression.as_ref()) {
+    //         (Some(client), Some(server)) => {
+    //             let offer = server.merge(&client);
+    //             (Some(offer.to_string()), Some(offer))
+    //         }
+    //         _ => (None, None),
+    //     };
+    //     if let Some(ext) = ext_hdr {
+    //         builder.insert_header((aw_header::SEC_WEBSOCKET_EXTENSIONS, ext));
+    //     }
 
-        // Use a larger channel buffer for production workloads to reduce backpressure
-        // This allows for better throughput when handling thousands of concurrent connections
-        let buffer_size = options
-            .max_payload_read
-            .map(|size| (size / 1024).clamp(64, 1024)) // Scale with payload size, 64-1024 range
-            .unwrap_or(256); // Default to 256 for good balance of memory vs throughput
+    //     // Use a larger channel buffer for production workloads to reduce backpressure
+    //     // This allows for better throughput when handling thousands of concurrent connections
+    //     let buffer_size = options
+    //         .max_payload_read
+    //         .map(|size| (size / 1024).clamp(64, 1024)) // Scale with payload size, 64-1024 range
+    //         .unwrap_or(256); // Default to 256 for good balance of memory vs throughput
 
-        // Create channels for bidirectional communication
-        let (write_tx, write_rx) = mpsc::channel::<Bytes>(buffer_size);
+    //     // Create channels for bidirectional communication
+    //     let (write_tx, write_rx) = mpsc::channel::<Bytes>(buffer_size);
 
-        let body = actix_web::body::BodyStream::new(ActixBodyStream::new(write_rx, None));
-        let response = builder.body(body);
+    //     let body = actix_web::body::BodyStream::new(ActixBodyStream::new(write_rx, None));
+    //     let response = builder.body(body);
 
-        // For now, we'll start with an empty payload since this is just for the handshake
-        // In a real WebSocket, data will come through the established connection
-        let payload_data = Vec::new();
+    //     // For now, we'll start with an empty payload since this is just for the handshake
+    //     // In a real WebSocket, data will come through the established connection
+    //     let payload_data = Vec::new();
 
-        let io = ActixIo::new(payload_data, None, write_tx);
+    //     let io = ActixIo::new(payload_data, None, write_tx);
 
-        let max_read_buffer = options.max_read_buffer.unwrap_or(
-            options
-                .max_payload_read
-                .map(|p| p * 2)
-                .unwrap_or(MAX_READ_BUFFER),
-        );
+    //     let max_read_buffer = options.max_read_buffer.unwrap_or(
+    //         options
+    //             .max_payload_read
+    //             .map(|p| p * 2)
+    //             .unwrap_or(MAX_READ_BUFFER),
+    //     );
 
-        let ws = WebSocket::new(
-            Role::Server,
-            HttpStream::Actix(io),
-            Negotitation {
-                extensions,
-                compression_level: options.compression.as_ref().map(|c| c.level),
-                max_payload_read: options.max_payload_read.unwrap_or(MAX_PAYLOAD_READ),
-                max_read_buffer,
-                utf8: options.check_utf8,
-            },
-        );
+    //     let ws = WebSocket::new(
+    //         Role::Server,
+    //         HttpStream::Actix(io),
+    //         Negotitation {
+    //             extensions,
+    //             compression_level: options.compression.as_ref().map(|c| c.level),
+    //             max_payload_read: options.max_payload_read.unwrap_or(MAX_PAYLOAD_READ),
+    //             max_read_buffer,
+    //             utf8: options.check_utf8,
+    //         },
+    //     );
 
-        Ok((response, ws))
-    }
+    //     Ok((response, ws))
+    // }
 
     /// Like `upgrade`, but also wires the Actix `Payload` as the inbound source so
     /// the WebSocket can receive frames.
-    pub fn upgrade_with_payload(
-        self,
-        mut payload: Payload,
-        options: Options,
-    ) -> Result<(ActixHttpResponse, WebSocket)> {
+    pub fn upgrade(mut self, options: Options) -> Result<(ActixHttpResponse, WebSocket)> {
         use futures::StreamExt;
 
         let mut builder = ActixHttpResponse::build(ActixStatusCode::SWITCHING_PROTOCOLS);
@@ -585,7 +582,7 @@ impl ActixIncomingUpgrade {
         // Inbound: client -> server
         let (inbound_tx, inbound_rx) = mpsc::channel::<Bytes>(buffer_size);
         actix_web::rt::spawn(async move {
-            while let Some(item) = payload.next().await {
+            while let Some(item) = self.payload.next().await {
                 match item {
                     Ok(bytes) => {
                         // Ignore if receiver was dropped
@@ -630,7 +627,7 @@ impl actix_web::FromRequest for ActixIncomingUpgrade {
     type Error = actix_web::Error;
     type Future = Ready<std::result::Result<Self, Self::Error>>;
 
-    fn from_request(req: &ActixHttpRequest, _payload: &mut Payload) -> Self::Future {
+    fn from_request(req: &ActixHttpRequest, payload: &mut Payload) -> Self::Future {
         let key = match req.headers().get(aw_header::SEC_WEBSOCKET_KEY) {
             Some(v) => v.clone(),
             None => return ready(Err(ErrorBadRequest("Missing Sec-WebSocket-Key"))),
@@ -653,7 +650,11 @@ impl actix_web::FromRequest for ActixIncomingUpgrade {
             .and_then(std::result::Result::ok);
 
         let key = sec_websocket_protocol(key.as_bytes());
-        ready(Ok(Self { key, extensions }))
+        ready(Ok(Self {
+            key,
+            extensions,
+            payload: payload.take(),
+        }))
     }
 }
 
