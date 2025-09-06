@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, time::Duration};
 
 use clap::Args;
+use env_logger::Env;
 use futures::{SinkExt, StreamExt};
 use rustyline::ExternalPrinter;
 use tokio::{
@@ -119,6 +120,10 @@ async fn connect_with_tcp_host(
 }
 
 pub fn run(cmd: Cmd) -> anyhow::Result<()> {
+    // Initialize logging so yawc compression metrics (compressed -> decompressed) are visible
+    let _ = env_logger::Builder::from_env(Env::default().default_filter_or("yawc=info"))
+        .is_test(false)
+        .try_init();
     let history_path = home::home_dir()
         .ok_or(anyhow::anyhow!("unable to determine home path"))?
         .join(".yawc_history");
@@ -232,6 +237,7 @@ async fn handle_websocket(
                 let frame = frame.unwrap();
                 match frame.opcode {
                     OpCode::Text => {
+                        let _ = printer.print(format!("<sizes> decompressed={}B", frame.payload.len()));
                         let msg = std::str::from_utf8(&frame.payload).expect("utf8");
                         if opts.input_as_json {
                             match serde_json::from_str::<serde_json::Value>(msg) {
@@ -248,6 +254,10 @@ async fn handle_websocket(
                         } else {
                             let _ = printer.print(msg.to_string());
                         }
+                    }
+                    OpCode::Binary => {
+                        let _ = printer.print(format!("<sizes> decompressed={}B", frame.payload.len()));
+                        let _ = printer.print(format!("<Binary {} bytes>", frame.payload.len()));
                     }
                     _ => {
                         let _ = printer.print(format!("<{:?}>", frame.opcode));
