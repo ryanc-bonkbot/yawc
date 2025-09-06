@@ -523,7 +523,84 @@ impl ActixIncomingUpgrade {
         // In a real WebSocket, data will come through the established connection
         let payload_data = Vec::new();
 
-        let io = ActixIo::new(payload_data, write_tx);
+        let io = ActixIo::new(payload_data, None, write_tx);
+
+        let max_read_buffer = options.max_read_buffer.unwrap_or(
+            options
+                .max_payload_read
+                .map(|p| p * 2)
+                .unwrap_or(MAX_READ_BUFFER),
+        );
+
+        let ws = WebSocket::new(
+            Role::Server,
+            HttpStream::Actix(io),
+            Negotitation {
+                extensions,
+                compression_level: options.compression.as_ref().map(|c| c.level),
+                max_payload_read: options.max_payload_read.unwrap_or(MAX_PAYLOAD_READ),
+                max_read_buffer,
+                utf8: options.check_utf8,
+            },
+        );
+
+        Ok((response, ws))
+    }
+
+    /// Like `upgrade`, but also wires the Actix `Payload` as the inbound source so
+    /// the WebSocket can receive frames.
+    pub fn upgrade_with_payload(
+        self,
+        mut payload: Payload,
+        options: Options,
+    ) -> Result<(ActixHttpResponse, WebSocket)> {
+        use futures::StreamExt;
+
+        let mut builder = ActixHttpResponse::build(ActixStatusCode::SWITCHING_PROTOCOLS);
+        builder.insert_header((aw_header::CONNECTION, "upgrade"));
+        builder.insert_header((aw_header::UPGRADE, "websocket"));
+        builder.insert_header((aw_header::SEC_WEBSOCKET_ACCEPT, self.key.clone()));
+
+        let (ext_hdr, extensions) = match (self.extensions, options.compression.as_ref()) {
+            (Some(client), Some(server)) => {
+                let offer = server.merge(&client);
+                (Some(offer.to_string()), Some(offer))
+            }
+            _ => (None, None),
+        };
+        if let Some(ext) = ext_hdr {
+            builder.insert_header((aw_header::SEC_WEBSOCKET_EXTENSIONS, ext));
+        }
+
+        let buffer_size = options
+            .max_payload_read
+            .map(|size| (size / 1024).clamp(64, 1024))
+            .unwrap_or(256);
+
+        // Outbound: server -> client
+        let (write_tx, write_rx) = mpsc::channel::<Bytes>(buffer_size);
+        let body = actix_web::body::BodyStream::new(ActixBodyStream::new(write_rx, None));
+        let response = builder.body(body);
+
+        // Inbound: client -> server
+        let (inbound_tx, inbound_rx) = mpsc::channel::<Bytes>(buffer_size);
+        actix_web::rt::spawn(async move {
+            while let Some(item) = payload.next().await {
+                match item {
+                    Ok(bytes) => {
+                        // Ignore if receiver was dropped
+                        let _ = inbound_tx.send(bytes).await;
+                    }
+                    Err(_) => {
+                        // On error, stop forwarding
+                        break;
+                    }
+                }
+            }
+        });
+
+        let payload_data = Vec::new();
+        let io = ActixIo::new(payload_data, Some(inbound_rx), write_tx);
 
         let max_read_buffer = options.max_read_buffer.unwrap_or(
             options
@@ -766,6 +843,8 @@ pub struct ActixIo {
     read_position: usize,
     /// Current position within the current chunk
     chunk_position: usize,
+    /// Receiver for incoming bytes from Actix `Payload`
+    inbound_rx: Option<mpsc::Receiver<Bytes>>,
     /// Sender for writing data to the response body
     write_tx: mpsc::Sender<Bytes>,
     /// Track if the connection is closed to avoid unnecessary operations
@@ -781,11 +860,16 @@ pub struct ActixIo {
 
 #[cfg(feature = "actix")]
 impl ActixIo {
-    fn new(payload_data: Vec<Bytes>, write_tx: mpsc::Sender<Bytes>) -> Self {
+    fn new(
+        payload_data: Vec<Bytes>,
+        inbound_rx: Option<mpsc::Receiver<Bytes>>,
+        write_tx: mpsc::Sender<Bytes>,
+    ) -> Self {
         Self {
             payload_data,
             read_position: 0,
             chunk_position: 0,
+            inbound_rx,
             write_tx,
             is_closed: false,
         }
@@ -808,7 +892,7 @@ impl ActixIo {
 impl AsyncRead for ActixIo {
     fn poll_read(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
@@ -817,7 +901,22 @@ impl AsyncRead for ActixIo {
         // If we've read all buffered data, wait for more data
         // Don't signal EOF unless explicitly closed
         if this.read_position >= this.payload_data.len() {
-            return Poll::Pending;
+            // Try to pull one item from inbound channel if present
+            if let Some(rx) = this.inbound_rx.as_mut() {
+                match Pin::new(rx).poll_recv(cx) {
+                    Poll::Ready(Some(bytes)) => {
+                        this.payload_data.push(bytes);
+                    }
+                    Poll::Ready(None) => {
+                        // upstream closed; mark closed and return EOF
+                        this.is_closed = true;
+                        return Poll::Ready(Ok(()));
+                    }
+                    Poll::Pending => return Poll::Pending,
+                }
+            } else {
+                return Poll::Pending;
+            }
         }
 
         // Get the current chunk
