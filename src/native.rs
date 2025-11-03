@@ -581,23 +581,28 @@ impl ActixIncomingUpgrade {
 
         // Inbound: client -> server
         let (inbound_tx, inbound_rx) = mpsc::channel::<Bytes>(buffer_size);
-        actix_web::rt::spawn(async move {
+        let inbound_task = actix_web::rt::spawn(async move {
             while let Some(item) = self.payload.next().await {
                 match item {
                     Ok(bytes) => {
-                        // Ignore if receiver was dropped
-                        let _ = inbound_tx.send(bytes).await;
+                        // If the receiver was dropped we should stop processing.
+                        if let Err(e) = inbound_tx.send(bytes).await {
+                            #[cfg(feature = "logging")]
+                            error!("Failed to forward inbound payload bytes: {}", e);
+
+                            return;
+                        }
                     }
                     Err(_) => {
-                        // On error, stop forwarding
-                        break;
+                        // Payload terminated so we exit.
+                        return;
                     }
                 }
             }
         });
 
         let payload_data = Vec::new();
-        let io = ActixIo::new(payload_data, Some(inbound_rx), write_tx);
+        let io = ActixIo::new(payload_data, Some(inbound_rx), write_tx, inbound_task);
 
         let max_read_buffer = options.max_read_buffer.unwrap_or(
             options
@@ -850,6 +855,8 @@ pub struct ActixIo {
     write_tx: mpsc::Sender<Bytes>,
     /// Track if the connection is closed to avoid unnecessary operations
     is_closed: bool,
+    /// Task to forward inbound payload data
+    inbound_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 // ActixIo automatically implements Send because all its fields are Send:
@@ -865,6 +872,7 @@ impl ActixIo {
         payload_data: Vec<Bytes>,
         inbound_rx: Option<mpsc::Receiver<Bytes>>,
         write_tx: mpsc::Sender<Bytes>,
+        inbound_task: tokio::task::JoinHandle<()>,
     ) -> Self {
         Self {
             payload_data,
@@ -873,6 +881,7 @@ impl ActixIo {
             inbound_rx,
             write_tx,
             is_closed: false,
+            inbound_task: Some(inbound_task),
         }
     }
 
@@ -985,11 +994,24 @@ impl AsyncWrite for ActixIo {
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
 
+        if let Some(handle) = this.inbound_task.take() {
+            handle.abort();
+        }
+
         // We can't close the channel because it doesn't have a close method
         // Just mark as closed
         this.is_closed = true;
 
         Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(feature = "actix")]
+impl Drop for ActixIo {
+    fn drop(&mut self) {
+        if let Some(handle) = self.inbound_task.take() {
+            handle.abort();
+        }
     }
 }
 
